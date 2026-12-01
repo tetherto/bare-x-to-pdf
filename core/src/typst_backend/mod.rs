@@ -6,6 +6,7 @@ mod merge;
 mod notes;
 pub mod world;
 
+use crate::cancel::Cancel;
 use crate::error::Error;
 use crate::model::Document;
 use fonts::FontSet;
@@ -15,7 +16,14 @@ use typst_layout::PagedDocument;
 use typst_pdf::PdfOptions;
 use world::ConverterWorld;
 
-pub fn render_pdf(mut document: Document, fonts_dir: &Path) -> Result<Vec<u8>, Error> {
+pub fn render_pdf(document: Document, fonts_dir: &Path, cancel: &Cancel) -> Result<Vec<u8>, Error> {
+    let result = render(document, fonts_dir, cancel);
+    typst::comemo::evict(0);
+    result
+}
+
+fn render(mut document: Document, fonts_dir: &Path, cancel: &Cancel) -> Result<Vec<u8>, Error> {
+    cancel.check()?;
     sanitize_pages(&mut document);
     let doc = &document;
     let fonts = FontSet::load(fonts_dir)?;
@@ -29,16 +37,18 @@ pub fn render_pdf(mut document: Document, fonts_dir: &Path) -> Result<Vec<u8>, E
         emitted.source = std::fs::read_to_string(path).map_err(|e| Error::new(format!("cannot read typst source: {e}")))?;
     }
     crate::limits::check_layout_source(emitted.source.len())?;
+    cancel.check()?;
 
     let has_notes = doc.sections.iter().any(|s| !s.notes.is_empty());
     if loaded.is_none() && !has_notes && emitted.source.len() > chunks::CHUNK_SOURCE_BYTES {
         let block_sizes = std::mem::take(&mut emitted.block_sizes);
         let uses_total_pages = emitted.uses_total_pages;
         drop(emitted);
-        return chunks::render(doc, &fonts, &block_sizes, uses_total_pages);
+        return chunks::render(doc, &fonts, &block_sizes, uses_total_pages, cancel);
     }
 
     let paged = layout(emitted, fonts)?;
+    cancel.check()?;
     let mut pdf = export(&paged, &PdfOptions::default())?;
 
     if has_notes && paged.pages().len() == doc.sections.len() {
@@ -47,7 +57,6 @@ pub fn render_pdf(mut document: Document, fonts_dir: &Path) -> Result<Vec<u8>, E
         pdf = notes::append_notes(pdf, &pages)?;
     }
 
-    typst::comemo::evict(0);
     Ok(pdf)
 }
 

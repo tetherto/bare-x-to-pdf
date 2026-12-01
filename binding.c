@@ -20,6 +20,7 @@ typedef struct {
   char *from;
   char *to;
   char *fonts_dir;
+  const sc_cancel_t *cancel;
   sc_buffer_t out;
   sc_buffer_t error;
   int status;
@@ -77,6 +78,7 @@ simple_converter__job_release(simple_converter_job_t *job) {
   free(job->from);
   free(job->to);
   free(job->fonts_dir);
+  sc_cancel_release(job->cancel);
   sc_free(&job->out);
   sc_free(&job->error);
 }
@@ -87,8 +89,8 @@ simple_converter__job_init(js_env_t *env, js_callback_info_t *info, bool copy_in
 
   memset(job, 0, sizeof(*job));
 
-  size_t argc = 4;
-  js_value_t *argv[4];
+  size_t argc = 5;
+  js_value_t *argv[5];
 
   err = js_get_callback_info(env, info, &argc, argv, NULL, NULL);
   assert(err == 0);
@@ -126,6 +128,21 @@ simple_converter__job_init(js_env_t *env, js_callback_info_t *info, bool copy_in
     return false;
   }
 
+  if (argc > 4) {
+    bool is_external;
+    err = js_is_external(env, argv[4], &is_external);
+    assert(err == 0);
+
+    if (is_external) {
+      void *cancel;
+      err = js_get_value_external(env, argv[4], &cancel);
+      assert(err == 0);
+
+      sc_cancel_retain(cancel);
+      job->cancel = cancel;
+    }
+  }
+
   job->input = input;
   job->input_len = input_len;
 
@@ -146,7 +163,7 @@ simple_converter__job_init(js_env_t *env, js_callback_info_t *info, bool copy_in
 
 static void
 simple_converter__run(simple_converter_job_t *job) {
-  job->status = sc_convert(job->input, job->input_len, job->from, job->to, job->fonts_dir, &job->out, &job->error);
+  job->status = sc_convert(job->input, job->input_len, job->from, job->to, job->fonts_dir, job->cancel, &job->out, &job->error);
 }
 
 static void
@@ -199,6 +216,9 @@ simple_converter__error(js_env_t *env, simple_converter_job_t *job) {
   js_value_t *code = NULL;
   if (job->status == SC_STATUS_LIMIT) {
     err = js_create_string_utf8(env, (utf8_t *) "LIMIT", (size_t) -1, &code);
+    assert(err == 0);
+  } else if (job->status == SC_STATUS_CANCELLED) {
+    err = js_create_string_utf8(env, (utf8_t *) "CANCELLED", (size_t) -1, &code);
     assert(err == 0);
   }
 
@@ -315,6 +335,58 @@ simple_converter_convert(js_env_t *env, js_callback_info_t *info) {
 
   return promise;
 }
+
+static void
+simple_converter__finalize_cancel(js_env_t *env, void *data, void *finalize_hint) {
+  sc_cancel_release(data);
+}
+
+static js_value_t *
+simple_converter_create_cancel(js_env_t *env, js_callback_info_t *info) {
+  int err;
+
+  const sc_cancel_t *cancel = sc_cancel_create();
+
+  js_value_t *result;
+  err = js_create_external(env, (void *) cancel, simple_converter__finalize_cancel, NULL, &result);
+  if (err != 0) {
+    sc_cancel_release(cancel);
+    return NULL;
+  }
+
+  return result;
+}
+
+static js_value_t *
+simple_converter_cancel(js_env_t *env, js_callback_info_t *info) {
+  int err;
+
+  size_t argc = 1;
+  js_value_t *argv[1];
+
+  err = js_get_callback_info(env, info, &argc, argv, NULL, NULL);
+  assert(err == 0);
+
+  bool is_external = false;
+  if (argc > 0) {
+    err = js_is_external(env, argv[0], &is_external);
+    assert(err == 0);
+  }
+
+  if (!is_external) {
+    err = js_throw_error(env, NULL, "cancel expects a token from createCancel()");
+    assert(err == 0);
+    return NULL;
+  }
+
+  void *cancel;
+  err = js_get_value_external(env, argv[0], &cancel);
+  assert(err == 0);
+
+  sc_cancel_request(cancel);
+
+  return NULL;
+}
 #endif
 
 static js_value_t *
@@ -332,6 +404,8 @@ simple_converter_exports(js_env_t *env, js_value_t *exports) {
 
 #ifndef __wasm__
   V("convert", simple_converter_convert)
+  V("createCancel", simple_converter_create_cancel)
+  V("cancel", simple_converter_cancel)
 #endif
   V("convertSync", simple_converter_convert_sync)
 #undef V

@@ -1,3 +1,4 @@
+pub mod cancel;
 pub mod doc;
 pub mod docx;
 pub mod error;
@@ -11,14 +12,17 @@ pub mod typst_backend;
 pub mod xlsx;
 pub mod xml;
 
+use cancel::Cancel;
 use error::Error;
 use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
+use std::sync::Arc;
 
 pub struct Options<'a> {
     pub fonts_dir: &'a Path,
+    pub cancel: Option<&'a Cancel>,
 }
 
 pub fn convert(input: &[u8], from: &str, to: &str, options: &Options) -> Result<Vec<u8>, Error> {
@@ -32,45 +36,21 @@ pub fn convert(input: &[u8], from: &str, to: &str, options: &Options) -> Result<
         "odt" | "ott" if input.starts_with(b"<") || input.starts_with(&[0xEF, 0xBB, 0xBF]) => "fodt",
         other => other,
     };
-    match (from, to) {
-        ("docx" | "docm" | "dotx" | "dotm", "pdf") => {
-            let document = docx::read(input)?;
-            typst_backend::render_pdf(document, options.fonts_dir)
-        }
-        ("doc" | "dot", "pdf") => {
-            let document = doc::read(input)?;
-            typst_backend::render_pdf(document, options.fonts_dir)
-        }
-        ("odt" | "ott" | "fodt", "pdf") => {
-            let document = odt::read(input)?;
-            typst_backend::render_pdf(document, options.fonts_dir)
-        }
-        ("xlsx" | "xlsm" | "xltx" | "xltm", "pdf") => {
-            let document = xlsx::read(input)?;
-            typst_backend::render_pdf(document, options.fonts_dir)
-        }
-        ("odp" | "otp" | "fodp", "pdf") => {
-            let document = odt::read_odp(input)?;
-            typst_backend::render_pdf(document, options.fonts_dir)
-        }
-        ("ods" | "ots" | "fods", "pdf") => {
-            let document = xlsx::read_ods(input)?;
-            typst_backend::render_pdf(document, options.fonts_dir)
-        }
-        ("xls" | "xlt", "pdf") => {
-            let document = xlsx::read_xls(input)?;
-            typst_backend::render_pdf(document, options.fonts_dir)
-        }
-        ("md" | "markdown", "pdf") => {
-            let document = markdown::read(input)?;
-            typst_backend::render_pdf(document, options.fonts_dir)
-        }
-        ("pptx", "pdf") => {
-            let document = pptx::read(input)?;
-            typst_backend::render_pdf(document, options.fonts_dir)
-        }
-        _ => Err(Error::new(format!("conversion from {from} to {to} is not supported"))),
-    }
+    let cancel = options.cancel.unwrap_or(&cancel::NEVER);
+    cancel.check()?;
+    let document = match (from, to) {
+        ("docx" | "docm" | "dotx" | "dotm", "pdf") => docx::read(input)?,
+        ("doc" | "dot", "pdf") => doc::read(input)?,
+        ("odt" | "ott" | "fodt", "pdf") => odt::read(input)?,
+        ("xlsx" | "xlsm" | "xltx" | "xltm", "pdf") => xlsx::read(input)?,
+        ("odp" | "otp" | "fodp", "pdf") => odt::read_odp(input)?,
+        ("ods" | "ots" | "fods", "pdf") => xlsx::read_ods(input)?,
+        ("xls" | "xlt", "pdf") => xlsx::read_xls(input)?,
+        ("md" | "markdown", "pdf") => markdown::read(input)?,
+        ("pptx", "pdf") => pptx::read(input)?,
+        _ => return Err(Error::new(format!("conversion from {from} to {to} is not supported"))),
+    };
+    typst_backend::render_pdf(document, options.fonts_dir, cancel)
 }
 
 fn compound_kind(input: &[u8]) -> Option<&'static str> {
@@ -123,6 +103,7 @@ pub unsafe extern "C" fn sc_convert(
     from: *const c_char,
     to: *const c_char,
     fonts_dir: *const c_char,
+    cancel: *const Cancel,
     out: *mut Buffer,
     error: *mut Buffer,
 ) -> i32 {
@@ -146,6 +127,7 @@ pub unsafe extern "C" fn sc_convert(
         let fonts_dir = c_string(fonts_dir, "fontsDir")?;
         let options = Options {
             fonts_dir: Path::new(&fonts_dir),
+            cancel: cancel.as_ref(),
         };
         convert(input, &from, &to, &options)
     }));
@@ -157,7 +139,9 @@ pub unsafe extern "C" fn sc_convert(
         }
         Ok(Err(e)) => {
             *error = Buffer::from_vec(e.message().as_bytes().to_vec());
-            if e.is_limit() {
+            if e.is_cancelled() {
+                5
+            } else if e.is_limit() {
                 4
             } else {
                 1
@@ -186,4 +170,30 @@ pub unsafe extern "C" fn sc_free(buffer: *mut Buffer) {
     }
     b.data = std::ptr::null_mut();
     b.len = 0;
+}
+
+#[no_mangle]
+pub extern "C" fn sc_cancel_create() -> *const Cancel {
+    Arc::into_raw(Arc::new(Cancel::new()))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sc_cancel_retain(cancel: *const Cancel) {
+    if !cancel.is_null() {
+        Arc::increment_strong_count(cancel);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sc_cancel_release(cancel: *const Cancel) {
+    if !cancel.is_null() {
+        Arc::decrement_strong_count(cancel);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sc_cancel_request(cancel: *const Cancel) {
+    if let Some(cancel) = cancel.as_ref() {
+        cancel.request();
+    }
 }

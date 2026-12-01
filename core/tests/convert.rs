@@ -21,6 +21,7 @@ fn options() -> simple_converter_core::Options<'static> {
     static FONTS: OnceLock<PathBuf> = OnceLock::new();
     simple_converter_core::Options {
         fonts_dir: FONTS.get_or_init(|| root().join("fonts")),
+        cancel: None,
     }
 }
 
@@ -78,4 +79,17 @@ fn doc_debug_dump() {
     let info = simple_converter_core::doc::debug(&bytes).unwrap();
     std::fs::write(out_dir().join("mixednumberings-doc.txt"), &info).unwrap();
     assert!(info.contains("pieces="));
+}
+
+#[test]
+fn a_cancelled_conversion_returns_a_cancelled_error() {
+    let cancel = simple_converter_core::cancel::Cancel::new();
+    cancel.request();
+    let options = simple_converter_core::Options {
+        cancel: Some(&cancel),
+        ..options()
+    };
+    let error = simple_converter_core::convert(&fixture("minimal-table-unicode.docx"), "docx", "pdf", &options).unwrap_err();
+    assert!(error.is_cancelled());
+    assert!(!error.is_limit());
 }

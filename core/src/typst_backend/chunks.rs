@@ -1,6 +1,7 @@
 use super::emit::{self, Chunk};
 use super::fonts::FontSet;
 use super::{export, layout, merge};
+use crate::cancel::Cancel;
 use crate::error::Error;
 use crate::model::Document;
 use std::num::NonZeroUsize;
@@ -20,13 +21,13 @@ type Cursor = (usize, usize);
 
 type Sink<'a> = dyn FnMut(&PagedDocument, usize) -> Result<(), Error> + 'a;
 
-pub fn render(doc: &Document, fonts: &FontSet, sizes: &[Vec<usize>], uses_total_pages: bool) -> Result<Vec<u8>, Error> {
-    render_in_chunks(doc, fonts, sizes, uses_total_pages, CHUNK_SOURCE_BYTES)
+pub fn render(doc: &Document, fonts: &FontSet, sizes: &[Vec<usize>], uses_total_pages: bool, cancel: &Cancel) -> Result<Vec<u8>, Error> {
+    render_in_chunks(doc, fonts, sizes, uses_total_pages, CHUNK_SOURCE_BYTES, cancel)
 }
 
-fn render_in_chunks(doc: &Document, fonts: &FontSet, sizes: &[Vec<usize>], uses_total_pages: bool, budget: usize) -> Result<Vec<u8>, Error> {
+fn render_in_chunks(doc: &Document, fonts: &FontSet, sizes: &[Vec<usize>], uses_total_pages: bool, budget: usize, cancel: &Cancel) -> Result<Vec<u8>, Error> {
     let mut pdfs = Vec::new();
-    paginate(doc, fonts, sizes, uses_total_pages, budget, &mut |paged, keep| {
+    paginate(doc, fonts, sizes, uses_total_pages, budget, cancel, &mut |paged, keep| {
         let options = PdfOptions {
             tagged: false,
             page_ranges: Some(PageRanges::new(vec![NonZeroUsize::new(1)..=NonZeroUsize::new(keep)])),
@@ -35,20 +36,21 @@ fn render_in_chunks(doc: &Document, fonts: &FontSet, sizes: &[Vec<usize>], uses_
         pdfs.push(export(paged, &options)?);
         Ok(())
     })?;
+    cancel.check()?;
     merge::merge(&pdfs)
 }
 
-fn paginate(doc: &Document, fonts: &FontSet, sizes: &[Vec<usize>], uses_total_pages: bool, budget: usize, sink: &mut Sink) -> Result<(), Error> {
+fn paginate(doc: &Document, fonts: &FontSet, sizes: &[Vec<usize>], uses_total_pages: bool, budget: usize, cancel: &Cancel, sink: &mut Sink) -> Result<(), Error> {
     let total_pages = if uses_total_pages {
-        Some(run(doc, fonts, sizes, None, budget, &mut |_, _| Ok(()))?)
+        Some(run(doc, fonts, sizes, None, budget, cancel, &mut |_, _| Ok(()))?)
     } else {
         None
     };
-    run(doc, fonts, sizes, total_pages, budget, sink)?;
+    run(doc, fonts, sizes, total_pages, budget, cancel, sink)?;
     Ok(())
 }
 
-fn run(doc: &Document, fonts: &FontSet, sizes: &[Vec<usize>], total_pages: Option<u64>, budget: usize, sink: &mut Sink) -> Result<u64, Error> {
+fn run(doc: &Document, fonts: &FontSet, sizes: &[Vec<usize>], total_pages: Option<u64>, budget: usize, cancel: &Cancel, sink: &mut Sink) -> Result<u64, Error> {
     let mut last_number = 0;
     let mut chunk = Chunk {
         total_pages,
@@ -60,6 +62,7 @@ fn run(doc: &Document, fonts: &FontSet, sizes: &[Vec<usize>], total_pages: Optio
         let (paged, keep, resume) = loop {
             let (parts, next) = take(sizes, cursor, span);
             chunk.parts = parts;
+            cancel.check()?;
             let paged = layout(emit::emit_chunk(doc, fonts, &chunk), fonts.clone())?;
             let count = paged.pages().len();
             if next.0 >= sizes.len() {
@@ -73,6 +76,7 @@ fn run(doc: &Document, fonts: &FontSet, sizes: &[Vec<usize>], total_pages: Optio
             span = span.saturating_mul(2);
         };
         if keep > 0 {
+            cancel.check()?;
             sink(&paged, keep)?;
             last_number = paged.pages()[keep - 1].number;
             chunk.page_number = Some(last_number + 1);
@@ -168,6 +172,7 @@ fn footnotes_on(paged: &PagedDocument, pages: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cancel::NEVER;
     use std::fmt::Write;
     use std::path::Path;
     use typst::layout::{Frame, FrameItem};
@@ -206,7 +211,7 @@ mod tests {
         let uses_total_pages = full.uses_total_pages;
         let single = layout(full, fonts.clone()).unwrap().pages().iter().map(page_text).collect();
         let mut chunks = Vec::new();
-        paginate(&doc, &fonts, &sizes, uses_total_pages, BUDGET, &mut |paged, keep| {
+        paginate(&doc, &fonts, &sizes, uses_total_pages, BUDGET, &NEVER, &mut |paged, keep| {
             chunks.push(paged.pages()[..keep].iter().map(page_text).collect());
             Ok(())
         })
@@ -247,12 +252,27 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_stops_before_the_next_chunk() {
+        let (doc, fonts) = fixture("chunked-no-cut.docx");
+        let full = emit::emit(&doc, &fonts);
+        let cancel = Cancel::new();
+        let mut chunks = 0;
+        let result = paginate(&doc, &fonts, &full.block_sizes, full.uses_total_pages, BUDGET, &cancel, &mut |_, _| {
+            chunks += 1;
+            cancel.request();
+            Ok(())
+        });
+        assert!(result.unwrap_err().is_cancelled());
+        assert_eq!(chunks, 1);
+    }
+
+    #[test]
     fn merged_pdf_is_well_formed() {
         for name in ["chunked-sections.docx", "chunked-no-cut.docx"] {
             let (doc, fonts) = fixture(name);
             let full = emit::emit(&doc, &fonts);
             let pages = layout(emit::emit(&doc, &fonts), fonts.clone()).unwrap().pages().len();
-            let pdf = render_in_chunks(&doc, &fonts, &full.block_sizes, full.uses_total_pages, BUDGET).unwrap();
+            let pdf = render_in_chunks(&doc, &fonts, &full.block_sizes, full.uses_total_pages, BUDGET, &NEVER).unwrap();
             assert_eq!(merge::check(&pdf).unwrap(), pages, "{name}");
         }
     }

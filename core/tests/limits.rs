@@ -12,7 +12,10 @@ fn hostile(name: &str) -> Vec<u8> {
 
 fn convert(name: &str, from: &str) -> Result<Vec<u8>, simple_converter_core::error::Error> {
     let fonts = root().join("fonts");
-    let options = simple_converter_core::Options { fonts_dir: &fonts };
+    let options = simple_converter_core::Options {
+        fonts_dir: &fonts,
+        cancel: None,
+    };
     simple_converter_core::convert(&hostile(name), from, "pdf", &options)
 }
 

@@ -1,23 +1,37 @@
 use std::fmt;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Failed,
+    Limit,
+    Cancelled,
+}
+
 #[derive(Debug, Clone)]
 pub struct Error {
     message: String,
-    limit: bool,
+    kind: Kind,
 }
 
 impl Error {
     pub fn new(message: impl Into<String>) -> Self {
         Error {
             message: message.into(),
-            limit: false,
+            kind: Kind::Failed,
         }
     }
 
     pub fn limit(message: impl Into<String>) -> Self {
         Error {
             message: message.into(),
-            limit: true,
+            kind: Kind::Limit,
+        }
+    }
+
+    pub fn cancelled() -> Self {
+        Error {
+            message: "conversion cancelled".to_string(),
+            kind: Kind::Cancelled,
         }
     }
 
@@ -26,7 +40,11 @@ impl Error {
     }
 
     pub fn is_limit(&self) -> bool {
-        self.limit
+        self.kind == Kind::Limit
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.kind == Kind::Cancelled
     }
 }
 
