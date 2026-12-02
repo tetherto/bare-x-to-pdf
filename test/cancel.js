@@ -70,27 +70,31 @@ test('an aborted signal rejects with an AbortError when no reason is given', asy
   await t.exception(converter.convert(docx, { to: 'pdf', signal: controller.signal }), /abort/i)
 })
 
-test('aborting stops a long conversion partway through', { skip: skipNative }, async (t) => {
-  const md = longMarkdown()
+test(
+  'aborting right after starting rejects without converting',
+  { skip: skipNative },
+  async (t) => {
+    const md = longMarkdown()
 
-  let start = Date.now()
-  await converter.convert(md, { from: 'md', to: 'pdf' })
-  const full = Date.now() - start
+    let start = Date.now()
+    await converter.convert(md, { from: 'md', to: 'pdf' })
+    const full = Date.now() - start
 
-  const controller = new AbortController()
-  const reason = new Error('stop')
-  start = Date.now()
-  const pending = converter.convert(md, { from: 'md', to: 'pdf', signal: controller.signal })
-  controller.abort(reason)
-  try {
-    await pending
-    t.fail('should have rejected')
-  } catch (err) {
-    t.is(err, reason)
+    const controller = new AbortController()
+    const reason = new Error('stop')
+    start = Date.now()
+    const pending = converter.convert(md, { from: 'md', to: 'pdf', signal: controller.signal })
+    controller.abort(reason)
+    try {
+      await pending
+      t.fail('should have rejected')
+    } catch (err) {
+      t.is(err, reason)
+    }
+    const cancelled = Date.now() - start
+    t.ok(cancelled < full / 2, `cancelled in ${cancelled} ms, full conversion took ${full} ms`)
   }
-  const cancelled = Date.now() - start
-  t.ok(cancelled < full / 2, `cancelled in ${cancelled} ms, full conversion took ${full} ms`)
-})
+)
 
 test('aborting after the conversion finished changes nothing', async (t) => {
   const controller = new AbortController()
