@@ -170,6 +170,9 @@ function prepare(input, opts) {
   if (opts.fontsDir && opts.fontsDir.includes('\0')) {
     throw new TypeError('convert: opts.fontsDir must not contain NUL characters')
   }
+  if (opts.signal !== undefined && opts.signal !== null && !isSignal(opts.signal)) {
+    throw new TypeError('convert: opts.signal must be an AbortSignal')
+  }
 
   const to = normalize(opts.to)
   const from = normalize(opts.from) || detect(bytes)
@@ -186,16 +189,47 @@ function optional(value) {
   return value === undefined || value === null || typeof value === 'string'
 }
 
+function isSignal(value) {
+  return (
+    typeof value === 'object' &&
+    typeof value.aborted === 'boolean' &&
+    typeof value.addEventListener === 'function' &&
+    typeof value.removeEventListener === 'function'
+  )
+}
+
+function throwIfAborted(signal) {
+  if (signal && signal.aborted) throw signal.reason
+}
+
 async function convert(input, opts = {}) {
   const args = prepare(input, opts)
+  const signal = opts.signal
+  throwIfAborted(signal)
   // The WebAssembly addon has no thread pool, so it converts on the calling
   // thread; run it in a worker to keep the JavaScript thread free.
   if (binding.convert === undefined) return Buffer.from(binding.convertSync(...args))
-  return Buffer.from(await binding.convert(...args))
+  if (!signal) return Buffer.from(await binding.convert(...args))
+
+  const token = binding.createCancel()
+  const onabort = () => binding.cancel(token)
+  signal.addEventListener('abort', onabort)
+  try {
+    const pdf = await binding.convert(...args, token)
+    throwIfAborted(signal)
+    return Buffer.from(pdf)
+  } catch (err) {
+    throwIfAborted(signal)
+    throw err
+  } finally {
+    signal.removeEventListener('abort', onabort)
+  }
 }
 
 function convertSync(input, opts = {}) {
-  return Buffer.from(binding.convertSync(...prepare(input, opts)))
+  const args = prepare(input, opts)
+  throwIfAborted(opts.signal)
+  return Buffer.from(binding.convertSync(...args))
 }
 
 function supports(from, to) {

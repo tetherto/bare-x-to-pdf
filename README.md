@@ -100,11 +100,14 @@ errors reject the promise.
   signature to sniff, so pass `from: 'md'` for it. Markdown images load only from `data:`
   URIs, since the input is bytes with no directory to resolve relative paths against.
 - `options.fontsDir` — a directory of fonts to use instead of the bundled set.
+- `options.signal` — an `AbortSignal` that cancels the conversion. See
+  [Cancelling](#cancelling).
 
 ### `const pdf = convertSync(input, options)`
 
 Convert `input` on the calling thread and return a `Buffer`. Takes the same options as
-`convert()`.
+`convert()`. Nothing else can run while it converts, so it can only honour a signal that is
+already aborted, by throwing `signal.reason`.
 
 ### `detect(input)`
 
@@ -124,6 +127,36 @@ Return every supported pair as `{ from, to }`.
 ### `FONTS_DIR`
 
 Path to the bundled fonts directory, resolved with `require.asset`.
+
+## Cancelling
+
+Pass an `AbortSignal` as `options.signal` and abort it to cancel a conversion. The promise
+then rejects with `signal.reason`, an `AbortError` unless `abort()` was given a reason.
+
+```js
+const { AbortController } = require('bare-abort-controller')
+
+const controller = new AbortController()
+const pending = converter.convert(bytes, { from: 'md', to: 'pdf', signal: controller.signal })
+
+controller.abort()
+
+try {
+  await pending
+} catch (err) {
+  if (err.name === 'AbortError') console.log('cancelled')
+}
+```
+
+A signal that is already aborted rejects straight away without converting. Otherwise the
+engine checks for cancellation before it starts laying out and between the chunks of a
+[long document](#long-documents), so a long document stops within one chunk. A document
+laid out in a single pass, under about 270 pages, cannot be stopped partway: the promise
+still rejects with `signal.reason`, but only once that conversion finishes, and its result
+is thrown away.
+
+The WebAssembly addon converts on the calling thread, like `convertSync()`, so it honours
+only a signal that is already aborted.
 
 ## Limits
 

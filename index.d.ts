@@ -28,6 +28,7 @@ export interface ConvertOptions {
   to: Format | string
   from?: Format | string
   fontsDir?: string
+  signal?: AbortSignal | null
 }
 
 export function convert(input: Uint8Array | ArrayBuffer, opts: ConvertOptions): Promise<Buffer>
