@@ -181,3 +181,43 @@ test('the job calls reject anything that is not a job', (t) => {
     /not supported/
   )
 })
+
+test(
+  'convert rejects for an abort sent during any step before it settles',
+  { skip: binding.stepJob === undefined },
+  async (t) => {
+    for (let read = 1; read <= 20; read++) {
+      const controller = new AbortController()
+      let reads = 0
+      let settled = false
+      let abortedBeforeSettled = false
+      const signal = {
+        get aborted() {
+          if (++reads === read) {
+            setImmediate(() => {
+              abortedBeforeSettled = !settled
+              controller.abort()
+            })
+          }
+          return controller.signal.aborted
+        },
+        get reason() {
+          return controller.signal.reason
+        }
+      }
+      const pending = converter.convert(docx, { to: 'pdf', signal })
+      pending.then(
+        () => (settled = true),
+        () => (settled = true)
+      )
+      const err = await rejection(pending)
+      if (!abortedBeforeSettled) {
+        t.is(err, null, `an abort after read ${read} came after it settled and changes nothing`)
+        t.ok(read > 4, `the conversion checked the signal ${read - 1} times`)
+        return
+      }
+      t.is(err && err.name, 'AbortError', `an abort during the step after read ${read} rejects`)
+    }
+    t.fail('the conversion never settled')
+  }
+)

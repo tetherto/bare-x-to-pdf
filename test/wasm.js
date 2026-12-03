@@ -162,9 +162,9 @@ function withPrebuild(fn) {
   }
 }
 
-function convertInWasm(abortOnTurn) {
+function convertInWasm(abortOnTurn, ...flags) {
   const driver = path.join(__dirname, 'wasm', 'driver.js')
-  const result = spawnSync(Bare.argv[0], [driver, String(abortOnTurn)])
+  const result = spawnSync(Bare.argv[0], [driver, String(abortOnTurn), ...flags])
   return JSON.parse(result.stdout.toString().trim().split('\n').pop())
 }
 
@@ -182,5 +182,13 @@ test('convert on wasm rejects for an abort sent at any turn before it settles', 
       t.is(result.name, 'AbortError')
     }
     t.fail('the conversion never settled')
+  })
+})
+
+test('convert on wasm rejects with the RuntimeError of a step that traps', { skip }, (t) => {
+  withPrebuild(() => {
+    const result = convertInWasm(0, 'no-random')
+    t.is(result.outcome, 'rejected')
+    t.is(result.name, 'RuntimeError')
   })
 })

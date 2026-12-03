@@ -206,24 +206,26 @@ function nextTurn() {
   return new Promise((resolve) => setImmediate(resolve))
 }
 
-async function step(job, signal) {
-  if (binding.stepJob === undefined) await nextTurn()
-  throwIfAborted(signal)
-  if (binding.stepJob === undefined) return binding.stepJobSync(job)
-  return binding.stepJob(job)
-}
-
 async function convert(input, opts = {}) {
   const { args, signal } = prepare(input, opts)
   throwIfAborted(signal)
   const job = binding.createJob(...args)
+  let stepThrew = false
   try {
     while (true) {
-      const pdf = await step(job, signal)
-      if (pdf !== null) return Buffer.from(pdf)
+      if (binding.stepJob === undefined) await nextTurn()
+      throwIfAborted(signal)
+      stepThrew = true
+      const pdf =
+        binding.stepJob === undefined ? binding.stepJobSync(job) : await binding.stepJob(job)
+      stepThrew = false
+      if (pdf !== null) {
+        throwIfAborted(signal)
+        return Buffer.from(pdf)
+      }
     }
   } finally {
-    binding.releaseJob(job)
+    if (!stepThrew) binding.releaseJob(job)
   }
 }
 
@@ -232,14 +234,17 @@ function convertSync(input, opts = {}) {
   if (signal === null) return Buffer.from(binding.convertSync(...args))
   throwIfAborted(signal)
   const job = binding.createJob(...args)
+  let stepThrew = false
   try {
     while (true) {
+      stepThrew = true
       const pdf = binding.stepJobSync(job)
-      if (pdf !== null) return Buffer.from(pdf)
+      stepThrew = false
       throwIfAborted(signal)
+      if (pdf !== null) return Buffer.from(pdf)
     }
   } finally {
-    binding.releaseJob(job)
+    if (!stepThrew) binding.releaseJob(job)
   }
 }
 

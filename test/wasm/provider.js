@@ -7,8 +7,10 @@ const dir = path.join(__dirname, '..', '..', 'fonts')
 const fonts = {}
 for (const font of fs.readdirSync(dir)) fonts[font] = fs.readFileSync(path.join(dir, font))
 
+const random = Bare.argv[3] === 'no-random' ? {} : { random: (b) => crypto.randomFillSync(b) }
+
 module.exports = () => ({
   version: 'preview1',
-  random: (b) => crypto.randomFillSync(b),
+  ...random,
   preopens: { [dir]: new MemoryDirectory(fonts) }
 })

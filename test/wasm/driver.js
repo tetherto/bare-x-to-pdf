@@ -23,7 +23,7 @@ async function main() {
     abortedBeforeSettled = !settled
     controller.abort()
   }
-  setImmediate(tick)
+  if (abortOnTurn > 0) setImmediate(tick)
 
   try {
     const pdf = await pending
