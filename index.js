@@ -206,10 +206,11 @@ function nextTurn() {
   return new Promise((resolve) => setImmediate(resolve))
 }
 
-async function step(job) {
-  if (binding.stepJob !== undefined) return binding.stepJob(job)
-  await nextTurn()
-  return binding.stepJobSync(job)
+async function step(job, signal) {
+  if (binding.stepJob === undefined) await nextTurn()
+  throwIfAborted(signal)
+  if (binding.stepJob === undefined) return binding.stepJobSync(job)
+  return binding.stepJob(job)
 }
 
 async function convert(input, opts = {}) {
@@ -218,9 +219,8 @@ async function convert(input, opts = {}) {
   const job = binding.createJob(...args)
   try {
     while (true) {
-      const pdf = await step(job)
+      const pdf = await step(job, signal)
       if (pdf !== null) return Buffer.from(pdf)
-      throwIfAborted(signal)
     }
   } finally {
     binding.releaseJob(job)

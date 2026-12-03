@@ -372,11 +372,7 @@ simple_converter_step_job_sync(js_env_t *env, js_callback_info_t *info) {
   sc_buffer_t out = {NULL, 0};
   sc_buffer_t error = {NULL, 0};
 
-  handle->busy = true;
   int status = sc_job_step(handle->job, &out, &error);
-  handle->busy = false;
-
-  if (handle->released) simple_converter__free_job(handle);
 
   bool failed;
   js_value_t *result = simple_converter__step_result(env, status, &out, &error, &failed);

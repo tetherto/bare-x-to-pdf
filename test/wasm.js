@@ -4,6 +4,7 @@ const path = require('bare-path')
 const crypto = require('bare-crypto')
 const instantiate = require('bare-wasm-abi')
 const { MemoryDirectory } = require('bare-wasi/memory')
+const { spawnSync } = require('bare-subprocess')
 const converter = require('..')
 const { binding: native } = require('../binding')
 
@@ -143,4 +144,43 @@ test('a wasm job released midway stops, and the instance stays usable', { skip }
 
   const pdf = Buffer.from(binding.convertSync(markdown, 'md', 'pdf', '/fonts'))
   t.is(pdf.subarray(0, 5).toString(), '%PDF-', 'the instance converts afterwards')
+})
+
+function withPrebuild(fn) {
+  const dir = path.join(__dirname, '..', 'prebuilds', 'wasi-wasm32')
+  const file = path.join(dir, 'bare-x-to-pdf.wasm')
+  const created = !fs.existsSync(path.dirname(dir))
+  const previous = fs.existsSync(file) ? fs.readFileSync(file) : null
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(file, bytes)
+  try {
+    return fn()
+  } finally {
+    if (created) fs.rmSync(path.dirname(dir), { recursive: true })
+    else if (previous === null) fs.rmSync(file)
+    else fs.writeFileSync(file, previous)
+  }
+}
+
+function convertInWasm(abortOnTurn) {
+  const driver = path.join(__dirname, 'wasm', 'driver.js')
+  const result = spawnSync(Bare.argv[0], [driver, String(abortOnTurn)])
+  return JSON.parse(result.stdout.toString().trim().split('\n').pop())
+}
+
+test('convert on wasm rejects for an abort sent at any turn before it settles', { skip }, (t) => {
+  withPrebuild(() => {
+    for (let turn = 1; turn <= 20; turn++) {
+      const result = convertInWasm(turn)
+      if (!result.abortedBeforeSettled) {
+        t.is(result.outcome, 'resolved', `turn ${turn}: aborting after it settled changes nothing`)
+        t.is(result.header, '%PDF-')
+        t.ok(turn > 2, `the conversion took ${turn - 1} turns`)
+        return
+      }
+      t.is(result.outcome, 'rejected', `turn ${turn}: aborted before it settled`)
+      t.is(result.name, 'AbortError')
+    }
+    t.fail('the conversion never settled')
+  })
 })
