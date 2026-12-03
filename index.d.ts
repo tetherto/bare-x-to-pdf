@@ -28,7 +28,7 @@ export interface ConvertOptions {
   to: Format | string
   from?: Format | string
   fontsDir?: string
-  signal?: AbortSignal | null
+  signal?: { readonly aborted: boolean; readonly reason?: unknown } | null
 }
 
 export function convert(input: Uint8Array | ArrayBuffer, opts: ConvertOptions): Promise<Buffer>

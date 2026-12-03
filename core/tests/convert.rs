@@ -21,7 +21,6 @@ fn options() -> simple_converter_core::Options<'static> {
     static FONTS: OnceLock<PathBuf> = OnceLock::new();
     simple_converter_core::Options {
         fonts_dir: FONTS.get_or_init(|| root().join("fonts")),
-        cancel: None,
     }
 }
 
@@ -81,15 +80,92 @@ fn doc_debug_dump() {
     assert!(info.contains("pieces="));
 }
 
+fn big_markdown() -> Vec<u8> {
+    (0..20000)
+        .map(|i| format!("Paragraph {i} with enough words to fill a line of body text in the document.\n\n"))
+        .collect::<String>()
+        .into_bytes()
+}
+
 #[test]
-fn a_cancelled_conversion_returns_a_cancelled_error() {
-    let cancel = simple_converter_core::cancel::Cancel::new();
-    cancel.request();
-    let options = simple_converter_core::Options {
-        cancel: Some(&cancel),
-        ..options()
+fn a_job_can_move_between_threads() {
+    fn assert_send<T: Send>() {}
+    assert_send::<simple_converter_core::Job<'static>>();
+}
+
+#[test]
+fn a_long_job_returns_after_every_chunk_and_matches_convert() {
+    let input = big_markdown();
+    let mut job = simple_converter_core::Job::new(&input[..], "md", "pdf", &options()).unwrap();
+    let mut steps = 0;
+    let pdf = loop {
+        steps += 1;
+        if let Some(pdf) = job.step().unwrap() {
+            break pdf;
+        }
     };
-    let error = simple_converter_core::convert(&fixture("minimal-table-unicode.docx"), "docx", "pdf", &options).unwrap_err();
-    assert!(error.is_cancelled());
-    assert!(!error.is_limit());
+    assert!(steps > 5, "only {steps} steps");
+    assert_eq!(pdf, simple_converter_core::convert(&input, "md", "pdf", &options()).unwrap());
+    assert!(job.step().is_err());
+}
+
+#[test]
+fn a_short_job_takes_a_step_per_stage() {
+    let input = fixture("minimal-table-unicode.docx");
+    let mut job = simple_converter_core::Job::new(input, "docx", "pdf", &options()).unwrap();
+    assert!(job.step().unwrap().is_none());
+    assert!(job.step().unwrap().is_none());
+    assert!(job.step().unwrap().is_none());
+    assert!(job.step().unwrap().unwrap().starts_with(b"%PDF-"));
+}
+
+#[test]
+fn a_job_that_failed_stays_failed() {
+    let mut job = simple_converter_core::Job::new(&b"PK\x03\x04garbage"[..], "docx", "pdf", &options()).unwrap();
+    assert!(job.step().is_err());
+    assert!(job.step().unwrap_err().message().contains("already finished"));
+}
+
+#[test]
+fn an_unsupported_job_is_rejected_when_created() {
+    assert!(simple_converter_core::Job::new(&b"%PDF"[..], "pdf", "pdf", &options()).is_err());
+}
+
+#[test]
+fn the_job_api_steps_until_done_and_frees_midway() {
+    use simple_converter_core::{sc_free, sc_job_create, sc_job_free, sc_job_step, Buffer, Job};
+    use std::ffi::CString;
+
+    let empty = || Buffer { data: std::ptr::null_mut(), len: 0 };
+    let input = fixture("minimal-table-unicode.docx");
+    let from = CString::new("docx").unwrap();
+    let to = CString::new("pdf").unwrap();
+    let fonts = CString::new(root().join("fonts").to_str().unwrap()).unwrap();
+    let create = |job: &mut *mut Job<'static>, error: &mut Buffer| unsafe {
+        sc_job_create(input.as_ptr(), input.len(), from.as_ptr(), to.as_ptr(), fonts.as_ptr(), job, error)
+    };
+
+    let mut job = std::ptr::null_mut();
+    let (mut out, mut error) = (empty(), empty());
+    assert_eq!(create(&mut job, &mut error), 0);
+    let mut pending = 0;
+    let status = loop {
+        let status = unsafe { sc_job_step(job, &mut out, &mut error) };
+        if status != 5 {
+            break status;
+        }
+        pending += 1;
+    };
+    assert_eq!(status, 0);
+    assert_eq!(pending, 3);
+    assert!(unsafe { std::slice::from_raw_parts(out.data, out.len) }.starts_with(b"%PDF-"));
+    unsafe {
+        sc_free(&mut out);
+        sc_job_free(job);
+    }
+
+    let mut job = std::ptr::null_mut();
+    assert_eq!(create(&mut job, &mut error), 0);
+    assert_eq!(unsafe { sc_job_step(job, &mut out, &mut error) }, 5);
+    unsafe { sc_job_free(job) };
 }

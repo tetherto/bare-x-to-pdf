@@ -70,8 +70,10 @@ module.exports = (url) => ({
 })
 ```
 
-The WebAssembly addon has only `convertSync`. `convert()` falls back to it, so it blocks the
-calling thread; run conversions in a [`bare-thread`](https://github.com/holepunchto/bare-thread).
+The WebAssembly addon has no thread pool, so `convert()` runs each step of the conversion on
+the calling thread and yields to the event loop between steps (see
+[Cancelling](#cancelling)). A step can block for half a second or more, so to keep the
+thread responsive, run conversions in a [`bare-thread`](https://github.com/holepunchto/bare-thread).
 A hostile document can crash the addon with a `RuntimeError` without taking down the process,
 but the addon stays unusable in that thread afterwards, so replace the thread.
 
@@ -106,8 +108,7 @@ errors reject the promise.
 ### `const pdf = convertSync(input, options)`
 
 Convert `input` on the calling thread and return a `Buffer`. Takes the same options as
-`convert()`. Nothing else can run while it converts, so it can only honour a signal that is
-already aborted, by throwing `signal.reason`.
+`convert()`.
 
 ### `detect(input)`
 
@@ -127,36 +128,6 @@ Return every supported pair as `{ from, to }`.
 ### `FONTS_DIR`
 
 Path to the bundled fonts directory, resolved with `require.asset`.
-
-## Cancelling
-
-Pass an `AbortSignal` as `options.signal` and abort it to cancel a conversion. The promise
-then rejects with `signal.reason`, an `AbortError` unless `abort()` was given a reason.
-
-```js
-const { AbortController } = require('bare-abort-controller')
-
-const controller = new AbortController()
-const pending = converter.convert(bytes, { from: 'md', to: 'pdf', signal: controller.signal })
-
-controller.abort()
-
-try {
-  await pending
-} catch (err) {
-  if (err.name === 'AbortError') console.log('cancelled')
-}
-```
-
-A signal that is already aborted rejects straight away without converting. Otherwise the
-engine checks for cancellation before it starts laying out and between the chunks of a
-[long document](#long-documents), so a long document stops within one chunk. A document
-laid out in a single pass, under about 270 pages, cannot be stopped partway: the promise
-still rejects with `signal.reason`, but only once that conversion finishes, and its result
-is thrown away.
-
-The WebAssembly addon converts on the calling thread, like `convertSync()`, so it honours
-only a signal that is already aborted.
 
 ## Limits
 
@@ -188,6 +159,35 @@ Clamped:
 - Tables nested more than 12 deep: the inner tables are flattened into paragraphs.
 
 Spreadsheet pages with no content are not printed, as in LibreOffice Calc.
+
+## Cancelling
+
+A conversion runs as a series of steps: read the document, build the Typst source, lay it out
+(one step per chunk for a [long document](#long-documents)), and write the PDF. `convert()`
+returns to the event loop after every step and checks `options.signal` before starting the
+next one. When the signal has been aborted it frees the conversion and rejects with
+`signal.reason`, or with an error whose `err.code` is `'CANCELLED'` if the signal has no
+reason. A signal that is already aborted fails the call before any work starts, and
+aborting after the conversion has finished changes nothing.
+
+```js
+const controller = new AbortController()
+const pending = converter.convert(docxBytes, { to: 'pdf', signal: controller.signal })
+controller.abort()
+```
+
+`AbortController` comes from
+[`bare-abort-controller`](https://github.com/holepunchto/bare-abort-controller) where Bare has
+no global one. Any object with an `aborted` property works as a signal.
+
+Typst can't stop in the middle of a layout, so an abort takes effect once the step in progress
+ends. A document small enough to be laid out in one pass (under about 270 pages) has a single
+layout step, as long as its whole layout. A long document's steps each lay out about 270
+pages, which takes about 350 ms on a desktop natively and 550 ms in WebAssembly.
+
+`convertSync()` also checks `signal.aborted` between steps, but it blocks its thread, so no
+`abort` event can run in the meantime. It only stops early for a signal whose `aborted` can
+change from another thread, for example one that reads a `SharedArrayBuffer`.
 
 ## Long documents
 

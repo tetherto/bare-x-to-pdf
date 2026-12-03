@@ -6,7 +6,6 @@ mod merge;
 mod notes;
 pub mod world;
 
-use crate::cancel::Cancel;
 use crate::error::Error;
 use crate::model::Document;
 use fonts::FontSet;
@@ -16,48 +15,92 @@ use typst_layout::PagedDocument;
 use typst_pdf::PdfOptions;
 use world::ConverterWorld;
 
-pub fn render_pdf(document: Document, fonts_dir: &Path, cancel: &Cancel) -> Result<Vec<u8>, Error> {
-    let result = render(document, fonts_dir, cancel);
-    typst::comemo::evict(0);
-    result
+pub struct Render {
+    document: Document,
+    fonts: FontSet,
+    stage: Stage,
 }
 
-fn render(mut document: Document, fonts_dir: &Path, cancel: &Cancel) -> Result<Vec<u8>, Error> {
-    cancel.check()?;
-    sanitize_pages(&mut document);
-    let doc = &document;
-    let fonts = FontSet::load(fonts_dir)?;
-    let mut emitted = emit::emit(doc, &fonts);
+enum Stage {
+    Emit,
+    Layout(emit::Emitted),
+    Export(PagedDocument),
+    Chunked(chunks::ChunkedRender),
+    Finished,
+}
 
-    if let Ok(path) = std::env::var("SIMPLE_CONVERTER_DUMP_TYPST") {
-        let _ = std::fs::write(path, &emitted.source);
-    }
-    let loaded = std::env::var("SIMPLE_CONVERTER_LOAD_TYPST").ok();
-    if let Some(path) = &loaded {
-        emitted.source = std::fs::read_to_string(path).map_err(|e| Error::new(format!("cannot read typst source: {e}")))?;
-    }
-    crate::limits::check_layout_source(emitted.source.len())?;
-    cancel.check()?;
-
-    let has_notes = doc.sections.iter().any(|s| !s.notes.is_empty());
-    if loaded.is_none() && !has_notes && emitted.source.len() > chunks::CHUNK_SOURCE_BYTES {
-        let block_sizes = std::mem::take(&mut emitted.block_sizes);
-        let uses_total_pages = emitted.uses_total_pages;
-        drop(emitted);
-        return chunks::render(doc, &fonts, &block_sizes, uses_total_pages, cancel);
+impl Render {
+    pub fn new(mut document: Document, fonts_dir: &Path) -> Result<Render, Error> {
+        sanitize_pages(&mut document);
+        let fonts = FontSet::load(fonts_dir)?;
+        Ok(Render {
+            document,
+            fonts,
+            stage: Stage::Emit,
+        })
     }
 
-    let paged = layout(emitted, fonts)?;
-    cancel.check()?;
-    let mut pdf = export(&paged, &PdfOptions::default())?;
-
-    if has_notes && paged.pages().len() == doc.sections.len() {
-        let pages: Vec<(f64, &[crate::model::PageNote])> =
-            doc.sections.iter().map(|s| (s.page.height, s.notes.as_slice())).collect();
-        pdf = notes::append_notes(pdf, &pages)?;
+    pub fn step(&mut self) -> Result<Option<Vec<u8>>, Error> {
+        match std::mem::replace(&mut self.stage, Stage::Finished) {
+            Stage::Emit => {
+                self.stage = self.emit()?;
+                Ok(None)
+            }
+            Stage::Layout(emitted) => {
+                self.stage = Stage::Export(layout(emitted, self.fonts.clone())?);
+                Ok(None)
+            }
+            Stage::Export(paged) => self.export(&paged).map(Some),
+            Stage::Chunked(mut chunked) => {
+                let pdf = chunked.step(&self.document, &self.fonts)?;
+                if pdf.is_none() {
+                    self.stage = Stage::Chunked(chunked);
+                }
+                Ok(pdf)
+            }
+            Stage::Finished => Err(Error::new("the conversion has already finished")),
+        }
     }
 
-    Ok(pdf)
+    fn emit(&self) -> Result<Stage, Error> {
+        let mut emitted = emit::emit(&self.document, &self.fonts);
+
+        if let Ok(path) = std::env::var("SIMPLE_CONVERTER_DUMP_TYPST") {
+            let _ = std::fs::write(path, &emitted.source);
+        }
+        let loaded = std::env::var("SIMPLE_CONVERTER_LOAD_TYPST").ok();
+        if let Some(path) = &loaded {
+            emitted.source = std::fs::read_to_string(path).map_err(|e| Error::new(format!("cannot read typst source: {e}")))?;
+        }
+        crate::limits::check_layout_source(emitted.source.len())?;
+
+        if loaded.is_none() && !self.has_notes() && emitted.source.len() > chunks::CHUNK_SOURCE_BYTES {
+            let block_sizes = std::mem::take(&mut emitted.block_sizes);
+            return Ok(Stage::Chunked(chunks::ChunkedRender::new(block_sizes, emitted.uses_total_pages)));
+        }
+        Ok(Stage::Layout(emitted))
+    }
+
+    fn export(&self, paged: &PagedDocument) -> Result<Vec<u8>, Error> {
+        let doc = &self.document;
+        let mut pdf = export(paged, &PdfOptions::default())?;
+        if self.has_notes() && paged.pages().len() == doc.sections.len() {
+            let pages: Vec<(f64, &[crate::model::PageNote])> =
+                doc.sections.iter().map(|s| (s.page.height, s.notes.as_slice())).collect();
+            pdf = notes::append_notes(pdf, &pages)?;
+        }
+        Ok(pdf)
+    }
+
+    fn has_notes(&self) -> bool {
+        self.document.sections.iter().any(|s| !s.notes.is_empty())
+    }
+}
+
+impl Drop for Render {
+    fn drop(&mut self) {
+        typst::comemo::evict(0);
+    }
 }
 
 fn layout(emitted: emit::Emitted, fonts: FontSet) -> Result<PagedDocument, Error> {

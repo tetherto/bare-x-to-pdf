@@ -1,138 +1,140 @@
 const test = require('brittle')
 const fs = require('bare-fs')
 const path = require('bare-path')
-const { AbortController } = require('bare-abort-controller')
+const AbortController = require('bare-abort-controller')
 const converter = require('..')
 const { binding } = require('../binding')
 
 const fixture = (name) => fs.readFileSync(path.join(__dirname, 'fixtures', name))
 const docx = fixture('minimal-table-unicode.docx')
-const skipNative = binding.convert === undefined
 
-function longMarkdown() {
-  const sections = []
-  for (let i = 0; i < 30000; i++) {
-    sections.push(`## Section ${i}\n\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\n`)
+function bigMarkdown() {
+  const paragraphs = Array.from(
+    { length: 20000 },
+    (_, i) => `Paragraph ${i} with enough words to fill a line of body text in the document.\n`
+  )
+  return Buffer.from(paragraphs.join('\n'))
+}
+
+async function rejection(promise) {
+  try {
+    await promise
+  } catch (err) {
+    return err
   }
-  return Buffer.from(sections.join('\n'))
+  return null
 }
 
-function aborted(reason) {
-  const controller = new AbortController()
-  controller.abort(reason)
-  return controller.signal
+function thrown(fn) {
+  try {
+    fn()
+  } catch (err) {
+    return err
+  }
+  return null
 }
 
-function countingSignal() {
-  const listeners = new Set()
+function flipsAfter(reads) {
+  let count = 0
   return {
-    aborted: false,
-    reason: undefined,
-    added: 0,
-    removed: 0,
-    addEventListener(type, fn) {
-      this.added++
-      listeners.add(fn)
+    get reads() {
+      return count
     },
-    removeEventListener(type, fn) {
-      this.removed++
-      listeners.delete(fn)
-    },
-    get listening() {
-      return listeners.size
+    get aborted() {
+      count++
+      return count > reads
     }
   }
 }
 
-test('convert rejects with the reason of an already aborted signal', async (t) => {
-  const reason = new Error('stop')
-  try {
-    await converter.convert(docx, { to: 'pdf', signal: aborted(reason) })
-    t.fail('should have rejected')
-  } catch (err) {
-    t.is(err, reason)
-  }
-})
-
-test('convertSync throws the reason of an already aborted signal', (t) => {
-  const reason = new Error('stop')
-  try {
-    converter.convertSync(docx, { to: 'pdf', signal: aborted(reason) })
-    t.fail('should have thrown')
-  } catch (err) {
-    t.is(err, reason)
-  }
-})
-
-test('an aborted signal rejects with an AbortError when no reason is given', async (t) => {
+test('an already aborted signal rejects with its reason before converting', async (t) => {
   const controller = new AbortController()
-  controller.abort()
-  await t.exception(converter.convert(docx, { to: 'pdf', signal: controller.signal }), /abort/i)
+  const reason = new Error('stop')
+  controller.abort(reason)
+
+  t.is(await rejection(converter.convert(docx, { to: 'pdf', signal: controller.signal })), reason)
+  t.is(
+    thrown(() => converter.convertSync(docx, { to: 'pdf', signal: controller.signal })),
+    reason
+  )
 })
 
-test(
-  'aborting right after starting rejects without converting',
-  { skip: skipNative },
-  async (t) => {
-    const md = longMarkdown()
+test('aborting right after starting rejects without converting', async (t) => {
+  const md = bigMarkdown()
 
-    let start = Date.now()
-    await converter.convert(md, { from: 'md', to: 'pdf' })
-    const full = Date.now() - start
+  let start = Date.now()
+  await converter.convert(md, { from: 'md', to: 'pdf' })
+  const full = Date.now() - start
 
-    const controller = new AbortController()
-    const reason = new Error('stop')
-    start = Date.now()
-    const pending = converter.convert(md, { from: 'md', to: 'pdf', signal: controller.signal })
-    controller.abort(reason)
-    try {
-      await pending
-      t.fail('should have rejected')
-    } catch (err) {
-      t.is(err, reason)
-    }
-    const cancelled = Date.now() - start
-    t.ok(cancelled < full / 2, `cancelled in ${cancelled} ms, full conversion took ${full} ms`)
-  }
-)
+  const controller = new AbortController()
+  const reason = new Error('stop')
+  start = Date.now()
+  const pending = converter.convert(md, { from: 'md', to: 'pdf', signal: controller.signal })
+  controller.abort(reason)
+  t.is(await rejection(pending), reason)
+  const cancelled = Date.now() - start
+  t.ok(cancelled < full / 2, `cancelled in ${cancelled} ms, full conversion took ${full} ms`)
+})
+
+test('aborting stops a conversion that is running', async (t) => {
+  const controller = new AbortController()
+  const reason = new Error('stop')
+  const pending = converter.convert(bigMarkdown(), {
+    from: 'md',
+    to: 'pdf',
+    signal: controller.signal
+  })
+  setTimeout(() => controller.abort(reason), 100)
+  t.is(await rejection(pending), reason)
+})
+
+test('aborting with no reason rejects with an AbortError', async (t) => {
+  const controller = new AbortController()
+  const pending = converter.convert(bigMarkdown(), {
+    from: 'md',
+    to: 'pdf',
+    signal: controller.signal
+  })
+  setTimeout(() => controller.abort(), 100)
+  const err = await rejection(pending)
+  t.is(err.name, 'AbortError')
+})
+
+test('a signal that never aborts gives the same PDF', async (t) => {
+  const signal = new AbortController().signal
+  const pdf = await converter.convert(docx, { to: 'pdf', signal })
+  t.ok(pdf.equals(await converter.convert(docx, { to: 'pdf' })))
+  t.ok(converter.convertSync(docx, { to: 'pdf', signal }).equals(pdf))
+})
 
 test('aborting after the conversion finished changes nothing', async (t) => {
   const controller = new AbortController()
-  const pdf = await converter.convert(docx, { to: 'pdf', signal: controller.signal })
+  const pdf = await converter.convert(docx, {
+    to: 'pdf',
+    signal: controller.signal
+  })
   controller.abort()
   t.is(pdf.toString('latin1', 0, 5), '%PDF-')
 })
 
-test('a signal that never aborts produces the same pdf', async (t) => {
-  const controller = new AbortController()
-  const plain = await converter.convert(docx, { to: 'pdf' })
-  const signalled = await converter.convert(docx, { to: 'pdf', signal: controller.signal })
-  t.is(signalled.length, plain.length)
-  const sync = converter.convertSync(docx, { to: 'pdf', signal: controller.signal })
-  t.is(sync.length, plain.length)
+test('convertSync checks the signal between steps', (t) => {
+  const signal = flipsAfter(3)
+  const err = thrown(() => converter.convertSync(bigMarkdown(), { from: 'md', to: 'pdf', signal }))
+  t.is(err.code, 'CANCELLED')
+  t.is(signal.reads, 4)
 })
 
-test(
-  'the abort listener is removed once the conversion settles',
-  { skip: skipNative },
-  async (t) => {
-    const resolved = countingSignal()
-    await converter.convert(docx, { to: 'pdf', signal: resolved })
-    t.is(resolved.added, 1)
-    t.is(resolved.listening, 0)
-
-    const rejected = countingSignal()
-    await t.exception(
-      converter.convert(Buffer.from('PK\x03\x04garbage'), {
-        from: 'docx',
-        to: 'pdf',
-        signal: rejected
-      })
-    )
-    t.is(rejected.added, 1)
-    t.is(rejected.listening, 0)
+test('convert checks a signal that has no events between steps', async (t) => {
+  let aborted = false
+  setTimeout(() => (aborted = true), 100)
+  const signal = {
+    get aborted() {
+      return aborted
+    }
   }
-)
+  const err = await rejection(converter.convert(bigMarkdown(), { from: 'md', to: 'pdf', signal }))
+  t.is(err.code, 'CANCELLED')
+})
 
 test('a null signal is ignored', async (t) => {
   const pdf = await converter.convert(docx, { to: 'pdf', signal: null })
@@ -140,25 +142,42 @@ test('a null signal is ignored', async (t) => {
 })
 
 test('a signal that is not an AbortSignal is rejected', async (t) => {
-  for (const signal of [true, 'abort', {}, { aborted: false }]) {
-    await t.exception.all(converter.convert(docx, { to: 'pdf', signal }), TypeError)
-    t.exception.all(() => converter.convertSync(docx, { to: 'pdf', signal }), TypeError)
+  for (const signal of [true, 'abort', {}]) {
+    await t.exception.all(converter.convert(docx, { to: 'pdf', signal }), /opts.signal/)
+    t.exception.all(() => converter.convertSync(docx, { to: 'pdf', signal }), /opts.signal/)
   }
 })
 
-test('cancel rejects anything that is not a token from createCancel', { skip: skipNative }, (t) => {
-  t.exception(() => binding.cancel({}), /createCancel/)
-  t.exception(() => binding.cancel(), /createCancel/)
+test('a job returns after every step until the PDF is ready', async (t) => {
+  const job = binding.createJob(bigMarkdown(), 'md', 'pdf', converter.FONTS_DIR)
+  let steps = 0
+  let pdf = null
+  while (pdf === null) {
+    pdf = await binding.stepJob(job)
+    steps++
+  }
+  t.ok(steps > 5, `${steps} steps`)
+  t.is(Buffer.from(pdf).toString('latin1', 0, 5), '%PDF-')
+  await t.exception(binding.stepJob(job), /already finished/)
+  binding.releaseJob(job)
 })
 
-test('cancelling a token twice is harmless', { skip: skipNative }, async (t) => {
-  const token = binding.createCancel()
-  binding.cancel(token)
-  binding.cancel(token)
-  try {
-    await binding.convert(docx, 'docx', 'pdf', converter.FONTS_DIR, token)
-    t.fail('should have rejected')
-  } catch (err) {
-    t.is(err.code, 'CANCELLED')
-  }
+test('a released job cannot step, even if released during a step', async (t) => {
+  const job = binding.createJob(bigMarkdown(), 'md', 'pdf', converter.FONTS_DIR)
+  const running = binding.stepJob(job)
+  t.exception(() => binding.stepJobSync(job), /already running/)
+  binding.releaseJob(job)
+  t.is(await running, null)
+  t.exception(() => binding.stepJob(job), /released/)
+  t.exception(() => binding.stepJobSync(job), /released/)
+  binding.releaseJob(job)
+})
+
+test('the job calls reject anything that is not a job', (t) => {
+  t.exception.all(() => binding.stepJobSync({}), /expected a job/)
+  t.exception.all(() => binding.releaseJob(Buffer.alloc(4)), /expected a job/)
+  t.exception(
+    () => binding.createJob(Buffer.from('%PDF'), 'pdf', 'pdf', converter.FONTS_DIR),
+    /not supported/
+  )
 })

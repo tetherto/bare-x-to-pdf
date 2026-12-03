@@ -103,8 +103,8 @@ test('the raw binding validates its arguments', (t) => {
   t.exception.all(() => binding.convertSync(markdown, 123, 'pdf', fonts), /strings/)
   t.exception.all(() => binding.convertSync(markdown, 'md\0x', 'pdf', fonts), /NUL/)
   t.exception.all(() => binding.convertSync(markdown, 'md', 'pdf', fonts + '\0x'), /NUL/)
-  t.exception.all(() => binding.convert(123, 'md', 'pdf', fonts), /Uint8Array/)
-  t.exception.all(() => binding.convert(markdown, 'md', 'pdf', 123), /strings/)
+  t.exception.all(() => binding.createJob(123, 'md', 'pdf', fonts), /Uint8Array/)
+  t.exception.all(() => binding.createJob(markdown, 'md', 'pdf', 123), /strings/)
 })
 
 test('detects formats from zip entry names and the flat XML root', (t) => {

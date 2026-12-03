@@ -53,8 +53,8 @@ function attempt(fn) {
   }
 }
 
-test('the wasm addon exports only convertSync', { skip }, (t) => {
-  t.alike(Object.keys(load()), ['convertSync'])
+test('the wasm addon exports only synchronous calls', { skip }, (t) => {
+  t.alike(Object.keys(load()), ['convertSync', 'createJob', 'stepJobSync', 'releaseJob'])
 })
 
 test('the wasm addon matches the native build', { skip }, (t) => {
@@ -108,4 +108,39 @@ test('the wasm addon cannot see the host fonts directory', { skip }, (t) => {
 
   const pdf = Buffer.from(binding.convertSync(markdown, 'md', 'pdf', '/fonts'))
   t.is(pdf.subarray(0, 5).toString(), '%PDF-', 'the instance survives the error')
+})
+
+function bigMarkdown() {
+  const paragraphs = Array.from(
+    { length: 20000 },
+    (_, i) => `Paragraph ${i} with enough words to fill a line of body text in the document.\n`
+  )
+  return Buffer.from(paragraphs.join('\n'))
+}
+
+test('a wasm job returns after every step and matches convertSync', { skip }, (t) => {
+  const binding = load()
+  const big = bigMarkdown()
+  const job = binding.createJob(big, 'md', 'pdf', '/fonts')
+  let steps = 0
+  let pdf = null
+  while (pdf === null) {
+    pdf = binding.stepJobSync(job)
+    steps++
+  }
+  binding.releaseJob(job)
+  t.ok(steps > 5, `${steps} steps`)
+  t.ok(Buffer.from(pdf).equals(Buffer.from(binding.convertSync(big, 'md', 'pdf', '/fonts'))))
+})
+
+test('a wasm job released midway stops, and the instance stays usable', { skip }, (t) => {
+  const binding = load()
+  const job = binding.createJob(bigMarkdown(), 'md', 'pdf', '/fonts')
+  t.is(binding.stepJobSync(job), null)
+  t.is(binding.stepJobSync(job), null)
+  binding.releaseJob(job)
+  t.exception(() => binding.stepJobSync(job), /released/)
+
+  const pdf = Buffer.from(binding.convertSync(markdown, 'md', 'pdf', '/fonts'))
+  t.is(pdf.subarray(0, 5).toString(), '%PDF-', 'the instance converts afterwards')
 })

@@ -14,7 +14,7 @@ enum {
   SC_STATUS_PANIC = 2,
   SC_STATUS_INVALID = 3,
   SC_STATUS_LIMIT = 4,
-  SC_STATUS_CANCELLED = 5,
+  SC_STATUS_PENDING = 5,
 };
 
 typedef struct {
@@ -22,7 +22,7 @@ typedef struct {
   size_t len;
 } sc_buffer_t;
 
-typedef struct sc_cancel_s sc_cancel_t;
+typedef struct sc_job_s sc_job_t;
 
 int
 sc_convert(
@@ -31,25 +31,29 @@ sc_convert(
   const char *from,
   const char *to,
   const char *fonts_dir,
-  const sc_cancel_t *cancel,
   sc_buffer_t *out,
   sc_buffer_t *error
 );
 
+int
+sc_job_create(
+  const uint8_t *input,
+  size_t input_len,
+  const char *from,
+  const char *to,
+  const char *fonts_dir,
+  sc_job_t **job,
+  sc_buffer_t *error
+);
+
+int
+sc_job_step(sc_job_t *job, sc_buffer_t *out, sc_buffer_t *error);
+
+void
+sc_job_free(sc_job_t *job);
+
 void
 sc_free(sc_buffer_t *buffer);
-
-const sc_cancel_t *
-sc_cancel_create(void);
-
-void
-sc_cancel_retain(const sc_cancel_t *cancel);
-
-void
-sc_cancel_release(const sc_cancel_t *cancel);
-
-void
-sc_cancel_request(const sc_cancel_t *cancel);
 
 #ifdef __cplusplus
 }

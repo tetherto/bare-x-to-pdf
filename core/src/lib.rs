@@ -1,4 +1,3 @@
-pub mod cancel;
 pub mod doc;
 pub mod docx;
 pub mod error;
@@ -12,45 +11,127 @@ pub mod typst_backend;
 pub mod xlsx;
 pub mod xml;
 
-use cancel::Cancel;
 use error::Error;
+use model::Document;
+use std::borrow::Cow;
 use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::panic::{self, AssertUnwindSafe};
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use typst_backend::Render;
 
 pub struct Options<'a> {
     pub fonts_dir: &'a Path,
-    pub cancel: Option<&'a Cancel>,
 }
 
 pub fn convert(input: &[u8], from: &str, to: &str, options: &Options) -> Result<Vec<u8>, Error> {
-    let compound = input.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]).then(|| compound_kind(input)).flatten();
-    let from = match from {
-        "doc" | "dot" if input.starts_with(b"PK") => "docx",
-        "xls" | "xlt" if input.starts_with(b"PK") => "xlsx",
-        "doc" | "dot" | "docx" | "docm" | "dotx" | "dotm" if compound == Some("xls") => "xls",
-        "xls" | "xlt" | "xlsx" | "xlsm" | "xltx" | "xltm" if compound == Some("doc") => "doc",
-        "docx" | "docm" | "dotx" | "dotm" if input.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) => "doc",
-        "odt" | "ott" if input.starts_with(b"<") || input.starts_with(&[0xEF, 0xBB, 0xBF]) => "fodt",
-        other => other,
-    };
-    let cancel = options.cancel.unwrap_or(&cancel::NEVER);
-    cancel.check()?;
-    let document = match (from, to) {
-        ("docx" | "docm" | "dotx" | "dotm", "pdf") => docx::read(input)?,
-        ("doc" | "dot", "pdf") => doc::read(input)?,
-        ("odt" | "ott" | "fodt", "pdf") => odt::read(input)?,
-        ("xlsx" | "xlsm" | "xltx" | "xltm", "pdf") => xlsx::read(input)?,
-        ("odp" | "otp" | "fodp", "pdf") => odt::read_odp(input)?,
-        ("ods" | "ots" | "fods", "pdf") => xlsx::read_ods(input)?,
-        ("xls" | "xlt", "pdf") => xlsx::read_xls(input)?,
-        ("md" | "markdown", "pdf") => markdown::read(input)?,
-        ("pptx", "pdf") => pptx::read(input)?,
-        _ => return Err(Error::new(format!("conversion from {from} to {to} is not supported"))),
-    };
-    typst_backend::render_pdf(document, options.fonts_dir, cancel)
+    let mut job = Job::new(input, from, to, options)?;
+    loop {
+        if let Some(pdf) = job.step()? {
+            return Ok(pdf);
+        }
+    }
+}
+
+pub struct Job<'a> {
+    stage: Stage<'a>,
+}
+
+enum Stage<'a> {
+    Read {
+        input: Cow<'a, [u8]>,
+        reader: Reader,
+        fonts_dir: PathBuf,
+    },
+    Render(Render),
+    Finished,
+}
+
+impl<'a> Job<'a> {
+    pub fn new(input: impl Into<Cow<'a, [u8]>>, from: &str, to: &str, options: &Options) -> Result<Job<'a>, Error> {
+        let input = input.into();
+        let reader = Reader::for_input(&input, from, to)?;
+        Ok(Job {
+            stage: Stage::Read {
+                input,
+                reader,
+                fonts_dir: options.fonts_dir.to_path_buf(),
+            },
+        })
+    }
+
+    pub fn step(&mut self) -> Result<Option<Vec<u8>>, Error> {
+        match std::mem::replace(&mut self.stage, Stage::Finished) {
+            Stage::Read { input, reader, fonts_dir } => {
+                let document = reader.read(&input)?;
+                drop(input);
+                self.stage = Stage::Render(Render::new(document, &fonts_dir)?);
+                Ok(None)
+            }
+            Stage::Render(mut render) => {
+                let pdf = render.step()?;
+                if pdf.is_none() {
+                    self.stage = Stage::Render(render);
+                }
+                Ok(pdf)
+            }
+            Stage::Finished => Err(Error::new("the conversion has already finished")),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Reader {
+    Docx,
+    Doc,
+    Odt,
+    Xlsx,
+    Odp,
+    Ods,
+    Xls,
+    Markdown,
+    Pptx,
+}
+
+impl Reader {
+    fn for_input(input: &[u8], from: &str, to: &str) -> Result<Reader, Error> {
+        let compound = input.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]).then(|| compound_kind(input)).flatten();
+        let from = match from {
+            "doc" | "dot" if input.starts_with(b"PK") => "docx",
+            "xls" | "xlt" if input.starts_with(b"PK") => "xlsx",
+            "doc" | "dot" | "docx" | "docm" | "dotx" | "dotm" if compound == Some("xls") => "xls",
+            "xls" | "xlt" | "xlsx" | "xlsm" | "xltx" | "xltm" if compound == Some("doc") => "doc",
+            "docx" | "docm" | "dotx" | "dotm" if input.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) => "doc",
+            "odt" | "ott" if input.starts_with(b"<") || input.starts_with(&[0xEF, 0xBB, 0xBF]) => "fodt",
+            other => other,
+        };
+        match (from, to) {
+            ("docx" | "docm" | "dotx" | "dotm", "pdf") => Ok(Reader::Docx),
+            ("doc" | "dot", "pdf") => Ok(Reader::Doc),
+            ("odt" | "ott" | "fodt", "pdf") => Ok(Reader::Odt),
+            ("xlsx" | "xlsm" | "xltx" | "xltm", "pdf") => Ok(Reader::Xlsx),
+            ("odp" | "otp" | "fodp", "pdf") => Ok(Reader::Odp),
+            ("ods" | "ots" | "fods", "pdf") => Ok(Reader::Ods),
+            ("xls" | "xlt", "pdf") => Ok(Reader::Xls),
+            ("md" | "markdown", "pdf") => Ok(Reader::Markdown),
+            ("pptx", "pdf") => Ok(Reader::Pptx),
+            _ => Err(Error::new(format!("conversion from {from} to {to} is not supported"))),
+        }
+    }
+
+    fn read(self, input: &[u8]) -> Result<Document, Error> {
+        match self {
+            Reader::Docx => docx::read(input),
+            Reader::Doc => doc::read(input),
+            Reader::Odt => odt::read(input),
+            Reader::Xlsx => xlsx::read(input),
+            Reader::Odp => odt::read_odp(input),
+            Reader::Ods => xlsx::read_ods(input),
+            Reader::Xls => xlsx::read_xls(input),
+            Reader::Markdown => markdown::read(input),
+            Reader::Pptx => pptx::read(input),
+        }
+    }
 }
 
 fn compound_kind(input: &[u8]) -> Option<&'static str> {
@@ -96,56 +177,22 @@ unsafe fn c_string(ptr: *const c_char, name: &str) -> Result<String, Error> {
         .map_err(|_| Error::new(format!("{name} must be valid UTF-8")))
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn sc_convert(
-    input: *const u8,
-    input_len: usize,
-    from: *const c_char,
-    to: *const c_char,
-    fonts_dir: *const c_char,
-    cancel: *const Cancel,
-    out: *mut Buffer,
-    error: *mut Buffer,
-) -> i32 {
-    if out.is_null() || error.is_null() {
-        return 3;
-    }
-    *out = Buffer::empty();
-    *error = Buffer::empty();
+const STATUS_OK: i32 = 0;
+const STATUS_ERROR: i32 = 1;
+const STATUS_PANIC: i32 = 2;
+const STATUS_INVALID: i32 = 3;
+const STATUS_LIMIT: i32 = 4;
+const STATUS_PENDING: i32 = 5;
 
+unsafe fn guarded<T>(error: *mut Buffer, run: impl FnOnce() -> Result<T, Error>) -> Result<T, i32> {
     static QUIET_PANICS: std::sync::Once = std::sync::Once::new();
     QUIET_PANICS.call_once(|| panic::set_hook(Box::new(|_| {})));
 
-    let result = panic::catch_unwind(AssertUnwindSafe(|| {
-        let input: &[u8] = if input.is_null() {
-            &[]
-        } else {
-            std::slice::from_raw_parts(input, input_len)
-        };
-        let from = c_string(from, "from")?;
-        let to = c_string(to, "to")?;
-        let fonts_dir = c_string(fonts_dir, "fontsDir")?;
-        let options = Options {
-            fonts_dir: Path::new(&fonts_dir),
-            cancel: cancel.as_ref(),
-        };
-        convert(input, &from, &to, &options)
-    }));
-
-    match result {
-        Ok(Ok(bytes)) => {
-            *out = Buffer::from_vec(bytes);
-            0
-        }
+    match panic::catch_unwind(AssertUnwindSafe(run)) {
+        Ok(Ok(value)) => Ok(value),
         Ok(Err(e)) => {
             *error = Buffer::from_vec(e.message().as_bytes().to_vec());
-            if e.is_cancelled() {
-                5
-            } else if e.is_limit() {
-                4
-            } else {
-                1
-            }
+            Err(if e.is_limit() { STATUS_LIMIT } else { STATUS_ERROR })
         }
         Err(payload) => {
             let message = payload
@@ -154,8 +201,120 @@ pub unsafe extern "C" fn sc_convert(
                 .or_else(|| payload.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "unknown panic".to_string());
             *error = Buffer::from_vec(format!("internal error: {message}").into_bytes());
-            2
+            Err(STATUS_PANIC)
         }
+    }
+}
+
+struct Arguments<'a> {
+    input: &'a [u8],
+    from: String,
+    to: String,
+    fonts_dir: PathBuf,
+}
+
+impl Arguments<'_> {
+    unsafe fn read(input: *const u8, input_len: usize, from: *const c_char, to: *const c_char, fonts_dir: *const c_char) -> Result<Self, Error> {
+        Ok(Arguments {
+            input: if input.is_null() {
+                &[]
+            } else {
+                std::slice::from_raw_parts(input, input_len)
+            },
+            from: c_string(from, "from")?,
+            to: c_string(to, "to")?,
+            fonts_dir: PathBuf::from(c_string(fonts_dir, "fontsDir")?),
+        })
+    }
+
+    fn options(&self) -> Options<'_> {
+        Options {
+            fonts_dir: &self.fonts_dir,
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sc_convert(
+    input: *const u8,
+    input_len: usize,
+    from: *const c_char,
+    to: *const c_char,
+    fonts_dir: *const c_char,
+    out: *mut Buffer,
+    error: *mut Buffer,
+) -> i32 {
+    if out.is_null() || error.is_null() {
+        return STATUS_INVALID;
+    }
+    *out = Buffer::empty();
+    *error = Buffer::empty();
+
+    let result = guarded(error, || {
+        let args = Arguments::read(input, input_len, from, to, fonts_dir)?;
+        convert(args.input, &args.from, &args.to, &args.options())
+    });
+
+    match result {
+        Ok(bytes) => {
+            *out = Buffer::from_vec(bytes);
+            STATUS_OK
+        }
+        Err(status) => status,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sc_job_create(
+    input: *const u8,
+    input_len: usize,
+    from: *const c_char,
+    to: *const c_char,
+    fonts_dir: *const c_char,
+    job: *mut *mut Job<'static>,
+    error: *mut Buffer,
+) -> i32 {
+    if job.is_null() || error.is_null() {
+        return STATUS_INVALID;
+    }
+    *job = std::ptr::null_mut();
+    *error = Buffer::empty();
+
+    let result = guarded(error, || {
+        let args = Arguments::read(input, input_len, from, to, fonts_dir)?;
+        Job::new(args.input.to_vec(), &args.from, &args.to, &args.options())
+    });
+    match result {
+        Ok(created) => {
+            *job = Box::into_raw(Box::new(created));
+            STATUS_OK
+        }
+        Err(status) => status,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sc_job_step(job: *mut Job<'static>, out: *mut Buffer, error: *mut Buffer) -> i32 {
+    if job.is_null() || out.is_null() || error.is_null() {
+        return STATUS_INVALID;
+    }
+    *out = Buffer::empty();
+    *error = Buffer::empty();
+
+    match guarded(error, || (*job).step()) {
+        Ok(Some(bytes)) => {
+            *out = Buffer::from_vec(bytes);
+            STATUS_OK
+        }
+        Ok(None) => STATUS_PENDING,
+        Err(status) => status,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sc_job_free(job: *mut Job<'static>) {
+    if !job.is_null() {
+        drop(Box::from_raw(job));
     }
 }
 
@@ -170,30 +329,4 @@ pub unsafe extern "C" fn sc_free(buffer: *mut Buffer) {
     }
     b.data = std::ptr::null_mut();
     b.len = 0;
-}
-
-#[no_mangle]
-pub extern "C" fn sc_cancel_create() -> *const Cancel {
-    Arc::into_raw(Arc::new(Cancel::new()))
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn sc_cancel_retain(cancel: *const Cancel) {
-    if !cancel.is_null() {
-        Arc::increment_strong_count(cancel);
-    }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn sc_cancel_release(cancel: *const Cancel) {
-    if !cancel.is_null() {
-        Arc::decrement_strong_count(cancel);
-    }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn sc_cancel_request(cancel: *const Cancel) {
-    if let Some(cancel) = cancel.as_ref() {
-        cancel.request();
-    }
 }

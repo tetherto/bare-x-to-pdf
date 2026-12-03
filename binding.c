@@ -16,28 +16,38 @@
 typedef struct {
   const uint8_t *input;
   size_t input_len;
-  uint8_t *owned_input;
   char *from;
   char *to;
   char *fonts_dir;
-  const sc_cancel_t *cancel;
   sc_buffer_t out;
   sc_buffer_t error;
   int status;
 } simple_converter_job_t;
 
+typedef struct {
+  sc_job_t *job;
+  bool busy;
+  bool released;
+} simple_converter_handle_t;
+
+static const js_type_tag_t simple_converter__handle_tag = {0x8f3c2a51d4e6b709, 0x1b7e9d04c2a35f68};
+
 // WebAssembly addons are single threaded and have no event loop, so they
-// export only convertSync() and leave running it off the JavaScript thread to
-// the embedder.
+// export only the synchronous calls and leave running them off the JavaScript
+// thread to the embedder.
 #ifndef __wasm__
 typedef struct {
   uv_work_t work;
   js_env_t *env;
   js_deferred_t *deferred;
   js_deferred_teardown_t *teardown;
+  js_ref_t *ref;
   bool exiting;
-  simple_converter_job_t job;
-} simple_converter_req_t;
+  simple_converter_handle_t *handle;
+  int status;
+  sc_buffer_t out;
+  sc_buffer_t error;
+} simple_converter_step_t;
 #endif
 
 static bool
@@ -74,23 +84,21 @@ simple_converter__string(js_env_t *env, js_value_t *value, char **result) {
 
 static void
 simple_converter__job_release(simple_converter_job_t *job) {
-  free(job->owned_input);
   free(job->from);
   free(job->to);
   free(job->fonts_dir);
-  sc_cancel_release(job->cancel);
   sc_free(&job->out);
   sc_free(&job->error);
 }
 
 static bool
-simple_converter__job_init(js_env_t *env, js_callback_info_t *info, bool copy_input, simple_converter_job_t *job) {
+simple_converter__job_init(js_env_t *env, js_callback_info_t *info, simple_converter_job_t *job) {
   int err;
 
   memset(job, 0, sizeof(*job));
 
-  size_t argc = 5;
-  js_value_t *argv[5];
+  size_t argc = 4;
+  js_value_t *argv[4];
 
   err = js_get_callback_info(env, info, &argc, argv, NULL, NULL);
   assert(err == 0);
@@ -128,42 +136,15 @@ simple_converter__job_init(js_env_t *env, js_callback_info_t *info, bool copy_in
     return false;
   }
 
-  if (argc > 4) {
-    bool is_external;
-    err = js_is_external(env, argv[4], &is_external);
-    assert(err == 0);
-
-    if (is_external) {
-      void *cancel;
-      err = js_get_value_external(env, argv[4], &cancel);
-      assert(err == 0);
-
-      sc_cancel_retain(cancel);
-      job->cancel = cancel;
-    }
-  }
-
   job->input = input;
   job->input_len = input_len;
-
-  if (copy_input && input_len > 0) {
-    job->owned_input = malloc(input_len);
-    if (job->owned_input == NULL) {
-      simple_converter__job_release(job);
-      err = js_throw_error(env, NULL, "out of memory");
-      assert(err == 0);
-      return false;
-    }
-    memcpy(job->owned_input, input, input_len);
-    job->input = job->owned_input;
-  }
 
   return true;
 }
 
 static void
 simple_converter__run(simple_converter_job_t *job) {
-  job->status = sc_convert(job->input, job->input_len, job->from, job->to, job->fonts_dir, job->cancel, &job->out, &job->error);
+  job->status = sc_convert(job->input, job->input_len, job->from, job->to, job->fonts_dir, &job->out, &job->error);
 }
 
 static void
@@ -174,59 +155,56 @@ simple_converter__finalize_output(js_env_t *env, void *data, void *finalize_hint
 }
 
 static js_value_t *
-simple_converter__output(js_env_t *env, simple_converter_job_t *job) {
+simple_converter__output(js_env_t *env, sc_buffer_t *out) {
   int err;
 
   js_value_t *result;
 
-  sc_buffer_t *owned = job->out.len > 0 ? malloc(sizeof(sc_buffer_t)) : NULL;
+  sc_buffer_t *owned = out->len > 0 ? malloc(sizeof(sc_buffer_t)) : NULL;
 
   if (owned != NULL) {
-    *owned = job->out;
+    *owned = *out;
     err = js_create_external_arraybuffer(env, owned->data, owned->len, simple_converter__finalize_output, owned, &result);
     if (err == 0) {
-      job->out.data = NULL;
-      job->out.len = 0;
+      out->data = NULL;
+      out->len = 0;
       return result;
     }
     free(owned);
   }
 
   void *data;
-  err = js_create_arraybuffer(env, job->out.len, &data, &result);
+  err = js_create_arraybuffer(env, out->len, &data, &result);
   assert(err == 0);
 
-  if (job->out.len > 0) memcpy(data, job->out.data, job->out.len);
+  if (out->len > 0) memcpy(data, out->data, out->len);
 
   return result;
 }
 
 static js_value_t *
-simple_converter__error(js_env_t *env, simple_converter_job_t *job) {
+simple_converter__error(js_env_t *env, int status, sc_buffer_t *error) {
   int err;
 
   js_value_t *message;
-  if (job->error.len > 0) {
-    err = js_create_string_utf8(env, (utf8_t *) job->error.data, job->error.len, &message);
+  if (error->len > 0) {
+    err = js_create_string_utf8(env, (utf8_t *) error->data, error->len, &message);
   } else {
     err = js_create_string_utf8(env, (utf8_t *) "conversion failed", (size_t) -1, &message);
   }
   assert(err == 0);
 
   js_value_t *code = NULL;
-  if (job->status == SC_STATUS_LIMIT) {
+  if (status == SC_STATUS_LIMIT) {
     err = js_create_string_utf8(env, (utf8_t *) "LIMIT", (size_t) -1, &code);
-    assert(err == 0);
-  } else if (job->status == SC_STATUS_CANCELLED) {
-    err = js_create_string_utf8(env, (utf8_t *) "CANCELLED", (size_t) -1, &code);
     assert(err == 0);
   }
 
-  js_value_t *error;
-  err = js_create_error(env, code, message, &error);
+  js_value_t *result;
+  err = js_create_error(env, code, message, &result);
   assert(err == 0);
 
-  return error;
+  return result;
 }
 
 static js_value_t *
@@ -234,16 +212,16 @@ simple_converter_convert_sync(js_env_t *env, js_callback_info_t *info) {
   int err;
 
   simple_converter_job_t job;
-  if (!simple_converter__job_init(env, info, false, &job)) return NULL;
+  if (!simple_converter__job_init(env, info, &job)) return NULL;
 
   simple_converter__run(&job);
 
   js_value_t *result = NULL;
 
   if (job.status == 0) {
-    result = simple_converter__output(env, &job);
+    result = simple_converter__output(env, &job.out);
   } else {
-    err = js_throw(env, simple_converter__error(env, &job));
+    err = js_throw(env, simple_converter__error(env, job.status, &job.error));
     assert(err == 0);
   }
 
@@ -252,48 +230,235 @@ simple_converter_convert_sync(js_env_t *env, js_callback_info_t *info) {
   return result;
 }
 
-#ifndef __wasm__
 static void
-simple_converter__on_work(uv_work_t *work) {
-  simple_converter_req_t *req = (simple_converter_req_t *) work;
+simple_converter__finalize_handle(js_env_t *env, void *data, void *finalize_hint) {
+  simple_converter_handle_t *handle = data;
 
-  simple_converter__run(&req->job);
+  sc_job_free(handle->job);
+  free(handle);
 }
 
 static void
-simple_converter__on_after_work(uv_work_t *work, int status) {
+simple_converter__free_job(simple_converter_handle_t *handle) {
+  sc_job_free(handle->job);
+  handle->job = NULL;
+}
+
+static js_value_t *
+simple_converter_create_job(js_env_t *env, js_callback_info_t *info) {
   int err;
 
-  simple_converter_req_t *req = (simple_converter_req_t *) work;
+  simple_converter_job_t args;
+  if (!simple_converter__job_init(env, info, &args)) return NULL;
+
+  js_value_t *result = NULL;
+
+  simple_converter_handle_t *handle = calloc(1, sizeof(simple_converter_handle_t));
+  if (handle == NULL) {
+    err = js_throw_error(env, NULL, "out of memory");
+    assert(err == 0);
+  } else {
+    int status = sc_job_create(args.input, args.input_len, args.from, args.to, args.fonts_dir, &handle->job, &args.error);
+
+    if (status == SC_STATUS_OK) {
+      err = js_create_object(env, &result);
+      assert(err == 0);
+
+      err = js_wrap(env, result, handle, simple_converter__finalize_handle, NULL, NULL);
+      assert(err == 0);
+
+      err = js_add_type_tag(env, result, &simple_converter__handle_tag);
+      assert(err == 0);
+    } else {
+      free(handle);
+
+      err = js_throw(env, simple_converter__error(env, status, &args.error));
+      assert(err == 0);
+    }
+  }
+
+  simple_converter__job_release(&args);
+
+  return result;
+}
+
+static simple_converter_handle_t *
+simple_converter__handle(js_env_t *env, js_callback_info_t *info, js_value_t **value) {
+  int err;
+
+  size_t argc = 1;
+  js_value_t *argv[1];
+
+  err = js_get_callback_info(env, info, &argc, argv, NULL, NULL);
+  assert(err == 0);
+
+  bool is_handle = false;
+  if (argc > 0) {
+    bool is_object;
+    err = js_is_object(env, argv[0], &is_object);
+    assert(err == 0);
+
+    if (is_object) {
+      err = js_check_type_tag(env, argv[0], &simple_converter__handle_tag, &is_handle);
+      assert(err == 0);
+    }
+  }
+
+  if (!is_handle) {
+    err = js_throw_type_error(env, NULL, "expected a job from createJob()");
+    assert(err == 0);
+    return NULL;
+  }
+
+  void *handle;
+  err = js_unwrap(env, argv[0], &handle);
+  assert(err == 0);
+
+  if (value != NULL) *value = argv[0];
+
+  return handle;
+}
+
+static simple_converter_handle_t *
+simple_converter__steppable(js_env_t *env, js_callback_info_t *info, js_value_t **value) {
+  int err;
+
+  simple_converter_handle_t *handle = simple_converter__handle(env, info, value);
+  if (handle == NULL) return NULL;
+
+  if (handle->busy) {
+    err = js_throw_error(env, NULL, "the job is already running a step");
+    assert(err == 0);
+    return NULL;
+  }
+
+  if (handle->job == NULL) {
+    err = js_throw_error(env, NULL, "the job has been released");
+    assert(err == 0);
+    return NULL;
+  }
+
+  return handle;
+}
+
+static js_value_t *
+simple_converter__step_result(js_env_t *env, int status, sc_buffer_t *out, sc_buffer_t *error, bool *failed) {
+  int err;
+
+  js_value_t *result;
+
+  *failed = false;
+
+  if (status == SC_STATUS_OK) {
+    result = simple_converter__output(env, out);
+  } else if (status == SC_STATUS_PENDING) {
+    err = js_get_null(env, &result);
+    assert(err == 0);
+  } else {
+    *failed = true;
+    result = simple_converter__error(env, status, error);
+  }
+
+  return result;
+}
+
+static js_value_t *
+simple_converter_step_job_sync(js_env_t *env, js_callback_info_t *info) {
+  int err;
+
+  simple_converter_handle_t *handle = simple_converter__steppable(env, info, NULL);
+  if (handle == NULL) return NULL;
+
+  sc_buffer_t out = {NULL, 0};
+  sc_buffer_t error = {NULL, 0};
+
+  handle->busy = true;
+  int status = sc_job_step(handle->job, &out, &error);
+  handle->busy = false;
+
+  if (handle->released) simple_converter__free_job(handle);
+
+  bool failed;
+  js_value_t *result = simple_converter__step_result(env, status, &out, &error, &failed);
+
+  sc_free(&out);
+  sc_free(&error);
+
+  if (failed) {
+    err = js_throw(env, result);
+    assert(err == 0);
+    return NULL;
+  }
+
+  return result;
+}
+
+static js_value_t *
+simple_converter_release_job(js_env_t *env, js_callback_info_t *info) {
+  simple_converter_handle_t *handle = simple_converter__handle(env, info, NULL);
+  if (handle == NULL) return NULL;
+
+  handle->released = true;
+
+  if (!handle->busy) simple_converter__free_job(handle);
+
+  return NULL;
+}
+
+#ifndef __wasm__
+static void
+simple_converter__on_step(uv_work_t *work) {
+  simple_converter_step_t *req = (simple_converter_step_t *) work;
+
+  req->status = sc_job_step(req->handle->job, &req->out, &req->error);
+}
+
+static void
+simple_converter__on_after_step(uv_work_t *work, int status) {
+  int err;
+
+  simple_converter_step_t *req = (simple_converter_step_t *) work;
 
   js_env_t *env = req->env;
+  simple_converter_handle_t *handle = req->handle;
+
+  handle->busy = false;
+
+  if (handle->released || req->exiting) simple_converter__free_job(handle);
 
   if (!req->exiting) {
     js_handle_scope_t *scope;
     err = js_open_handle_scope(env, &scope);
     assert(err == 0);
 
-    if (status == 0 && req->job.status == 0) {
-      err = js_resolve_deferred(env, req->deferred, simple_converter__output(env, &req->job));
+    bool failed;
+    js_value_t *result = simple_converter__step_result(env, status == 0 ? req->status : SC_STATUS_ERROR, &req->out, &req->error, &failed);
+
+    if (failed) {
+      err = js_reject_deferred(env, req->deferred, result);
     } else {
-      err = js_reject_deferred(env, req->deferred, simple_converter__error(env, &req->job));
+      err = js_resolve_deferred(env, req->deferred, result);
     }
     assert(err == 0);
 
     err = js_close_handle_scope(env, scope);
+    assert(err == 0);
+
+    err = js_delete_reference(env, req->ref);
     assert(err == 0);
   }
 
   err = js_finish_deferred_teardown_callback(req->teardown);
   assert(err == 0);
 
-  simple_converter__job_release(&req->job);
+  sc_free(&req->out);
+  sc_free(&req->error);
   free(req);
 }
 
 static void
-simple_converter__on_teardown(js_deferred_teardown_t *teardown, void *data) {
-  simple_converter_req_t *req = data;
+simple_converter__on_step_teardown(js_deferred_teardown_t *teardown, void *data) {
+  simple_converter_step_t *req = data;
 
   req->exiting = true;
 
@@ -301,23 +466,26 @@ simple_converter__on_teardown(js_deferred_teardown_t *teardown, void *data) {
 }
 
 static js_value_t *
-simple_converter_convert(js_env_t *env, js_callback_info_t *info) {
+simple_converter_step_job(js_env_t *env, js_callback_info_t *info) {
   int err;
 
-  simple_converter_req_t *req = malloc(sizeof(simple_converter_req_t));
+  js_value_t *value;
+  simple_converter_handle_t *handle = simple_converter__steppable(env, info, &value);
+  if (handle == NULL) return NULL;
+
+  simple_converter_step_t *req = calloc(1, sizeof(simple_converter_step_t));
   if (req == NULL) {
     err = js_throw_error(env, NULL, "out of memory");
     assert(err == 0);
     return NULL;
   }
 
-  if (!simple_converter__job_init(env, info, true, &req->job)) {
-    free(req);
-    return NULL;
-  }
-
   req->env = env;
-  req->exiting = false;
+  req->handle = handle;
+  req->status = SC_STATUS_ERROR;
+
+  err = js_create_reference(env, value, 1, &req->ref);
+  assert(err == 0);
 
   js_value_t *promise;
   err = js_create_promise(env, &req->deferred, &promise);
@@ -327,65 +495,15 @@ simple_converter_convert(js_env_t *env, js_callback_info_t *info) {
   err = js_get_env_loop(env, &loop);
   assert(err == 0);
 
-  err = uv_queue_work(loop, &req->work, simple_converter__on_work, simple_converter__on_after_work);
+  handle->busy = true;
+
+  err = uv_queue_work(loop, &req->work, simple_converter__on_step, simple_converter__on_after_step);
   assert(err == 0);
 
-  err = js_add_deferred_teardown_callback(env, simple_converter__on_teardown, req, &req->teardown);
+  err = js_add_deferred_teardown_callback(env, simple_converter__on_step_teardown, req, &req->teardown);
   assert(err == 0);
 
   return promise;
-}
-
-static void
-simple_converter__finalize_cancel(js_env_t *env, void *data, void *finalize_hint) {
-  sc_cancel_release(data);
-}
-
-static js_value_t *
-simple_converter_create_cancel(js_env_t *env, js_callback_info_t *info) {
-  int err;
-
-  const sc_cancel_t *cancel = sc_cancel_create();
-
-  js_value_t *result;
-  err = js_create_external(env, (void *) cancel, simple_converter__finalize_cancel, NULL, &result);
-  if (err != 0) {
-    sc_cancel_release(cancel);
-    return NULL;
-  }
-
-  return result;
-}
-
-static js_value_t *
-simple_converter_cancel(js_env_t *env, js_callback_info_t *info) {
-  int err;
-
-  size_t argc = 1;
-  js_value_t *argv[1];
-
-  err = js_get_callback_info(env, info, &argc, argv, NULL, NULL);
-  assert(err == 0);
-
-  bool is_external = false;
-  if (argc > 0) {
-    err = js_is_external(env, argv[0], &is_external);
-    assert(err == 0);
-  }
-
-  if (!is_external) {
-    err = js_throw_error(env, NULL, "cancel expects a token from createCancel()");
-    assert(err == 0);
-    return NULL;
-  }
-
-  void *cancel;
-  err = js_get_value_external(env, argv[0], &cancel);
-  assert(err == 0);
-
-  sc_cancel_request(cancel);
-
-  return NULL;
 }
 #endif
 
@@ -402,12 +520,13 @@ simple_converter_exports(js_env_t *env, js_value_t *exports) {
     assert(err == 0); \
   }
 
-#ifndef __wasm__
-  V("convert", simple_converter_convert)
-  V("createCancel", simple_converter_create_cancel)
-  V("cancel", simple_converter_cancel)
-#endif
   V("convertSync", simple_converter_convert_sync)
+  V("createJob", simple_converter_create_job)
+#ifndef __wasm__
+  V("stepJob", simple_converter_step_job)
+#endif
+  V("stepJobSync", simple_converter_step_job_sync)
+  V("releaseJob", simple_converter_release_job)
 #undef V
 
   return exports;
