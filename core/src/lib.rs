@@ -76,6 +76,7 @@ impl<'a> Job<'a> {
                 compound,
                 fonts_dir,
             } => {
+                typst_backend::warm::library();
                 let reader = if compound { reader.for_compound(&input) } else { reader };
                 let document = reader.read(&input)?;
                 drop(input);
