@@ -56,3 +56,27 @@ opt-level = 3
 
 [profile.release.package.typst-utils]
 opt-level = 3
+
+[profile.release.package.krilla]
+opt-level = 3
+
+[profile.release.package.pdf-writer]
+opt-level = 3
+
+[profile.release.package.zlib-rs]
+opt-level = 3
+
+[profile.release.package.unicode-bidi]
+opt-level = 3
+
+[profile.release.package.icu_segmenter]
+opt-level = 3
+
+[profile.release.package.unicode-script]
+opt-level = 3
+
+[profile.release.package.unicode-properties]
+opt-level = 3
+
+[profile.release.package.subsetter]
+opt-level = 3

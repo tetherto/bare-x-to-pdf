@@ -250,8 +250,9 @@ Measured 2026-12-09 on darwin-arm64 with Bare 1.37 and `scripts/bench-wasm.js`.
   code a conversion touches, not how much work it does.
 - **So the wasm build is optimized for size, not speed.** `cmake/rust.cmake` sets
   `CARGO_PROFILE_RELEASE_OPT_LEVEL=s` for the `wasi` platform, and `core/Cargo.toml` keeps
-  six crates where layout spends its time at `opt-level = 3` (the shaper, font parsing,
-  Typst's layout, memoization and hashing). Building everything at `opt-level = 3`, as the
+  the crates where conversions spend their time at `opt-level = 3` (the shaper and font
+  parsing, Typst's layout, memoization and hashing, text segmentation, and the PDF writer
+  with its compressor and font subsetter). Building everything at `opt-level = 3`, as the
   native addons are, makes warm conversions about 10% faster again but the first one 30%
   slower (106 ms to 137 ms), and the file 33 MB instead of 26.5 MB.
 - **Small allocations come from a pool.** `core/src/pool.rs` is the global allocator of the
