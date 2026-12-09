@@ -65,6 +65,8 @@ fn run(doc: &Document, fonts: &FontSet, parts: &[(usize, std::ops::Range<usize>)
         shared: RefCell::new(HashMap::new()),
         definitions: RefCell::new(String::new()),
         saved: Cell::new(0),
+        text_styles: RefCell::new(HashMap::new()),
+        paragraph_shapes: RefCell::new(HashMap::new()),
     };
     emitter.preamble();
     let preamble_len = emitter.out.len();
@@ -100,6 +102,8 @@ struct Emitter<'a> {
     shared: RefCell<HashMap<String, usize>>,
     definitions: RefCell<String>,
     saved: Cell<usize>,
+    text_styles: RefCell<HashMap<String, HashMap<[u64; 5], (String, usize)>>>,
+    paragraph_shapes: RefCell<HashMap<[u64; 4], (String, usize)>>,
 }
 
 struct CellOut {
@@ -138,6 +142,16 @@ impl Emitter<'_> {
         let reference = format!("..xv{index}");
         self.saved.set(self.saved.get() + length - reference.len());
         reference
+    }
+
+    fn spread_once(&self, known: Option<(String, usize)>, build: impl FnOnce() -> String) -> (String, usize) {
+        if let Some((reference, saved)) = known {
+            self.saved.set(self.saved.get() + saved);
+            return (reference, saved);
+        }
+        let before = self.saved.get();
+        let reference = self.spread(build());
+        (reference, self.saved.get() - before)
     }
 
     fn preamble(&mut self) {
@@ -587,14 +601,19 @@ impl Emitter<'_> {
         }
 
         let body: String = items.concat();
-        let shape = format!(
-            "leading: {}, justify: {}, first-line-indent: (amount: {}, all: true), hanging-indent: {}",
-            pt(leading),
-            align == Align::Justify,
-            pt(first),
-            pt(hanging)
-        );
-        let mut expr = format!("par({})[{}]", self.spread(shape), body);
+        let key = [f64::to_bits(leading), f64::to_bits(first), f64::to_bits(hanging), u64::from(align == Align::Justify)];
+        let known = self.paragraph_shapes.borrow().get(&key).cloned();
+        let shape = self.spread_once(known, || {
+            format!(
+                "leading: {}, justify: {}, first-line-indent: (amount: {}, all: true), hanging-indent: {}",
+                pt(leading),
+                align == Align::Justify,
+                pt(first),
+                pt(hanging)
+            )
+        });
+        let mut expr = format!("par({})[{}]", shape.0, body);
+        self.paragraph_shapes.borrow_mut().entry(key).or_insert(shape);
 
         let right_indent = right;
         let mut pad_left = left - hanging + wrap_left;
@@ -832,29 +851,41 @@ impl Emitter<'_> {
     }
 
     fn text_with_edges(&self, content: &str, props: &RunProps, family: &str, size: f64, top: f64, bottom: f64) -> String {
-        let mut args = vec![
-            format!("font: {}", typst_str(family)),
-            format!("size: {}", pt(size)),
-            format!("top-edge: {}", pt(top)),
-            format!("bottom-edge: -{}", pt(bottom)),
-        ];
-        if let Some(spacing) = props.letter_spacing.filter(|s| s.abs() > 0.001) {
-            args.push(format!("tracking: {}", pt(spacing)));
+        let spacing = props.letter_spacing.filter(|s| s.abs() > 0.001);
+        let flags = u64::from(props.kerning == Some(true))
+            | u64::from(props.bold == Some(true)) << 1
+            | u64::from(props.italic == Some(true)) << 2
+            | props.color.map_or(0, |c| 1 << 3 | u64::from(c.0) << 8 | u64::from(c.1) << 16 | u64::from(c.2) << 24);
+        let key = [size.to_bits(), top.to_bits(), bottom.to_bits(), spacing.map_or(u64::MAX, f64::to_bits), flags];
+        let known = self.text_styles.borrow().get(family).and_then(|styles| styles.get(&key)).cloned();
+        let style = self.spread_once(known, || {
+            let mut args = vec![
+                format!("font: {}", typst_str(family)),
+                format!("size: {}", pt(size)),
+                format!("top-edge: {}", pt(top)),
+                format!("bottom-edge: -{}", pt(bottom)),
+            ];
+            if let Some(spacing) = spacing {
+                args.push(format!("tracking: {}", pt(spacing)));
+            }
+            if props.kerning == Some(true) {
+                args.push("kerning: true".into());
+            }
+            if props.bold == Some(true) {
+                args.push("weight: \"bold\"".into());
+            }
+            if props.italic == Some(true) {
+                args.push("style: \"italic\"".into());
+            }
+            if let Some(color) = props.color {
+                args.push(format!("fill: rgb({})", typst_str(&color.hex())));
+            }
+            args.join(", ")
+        });
+        let mut expr = format!("text({}, {})", style.0, content);
+        if !self.text_styles.borrow().get(family).is_some_and(|styles| styles.contains_key(&key)) {
+            self.text_styles.borrow_mut().entry(family.to_string()).or_default().insert(key, style);
         }
-        if props.kerning == Some(true) {
-            args.push("kerning: true".into());
-        }
-        if props.bold == Some(true) {
-            args.push("weight: \"bold\"".into());
-        }
-        if props.italic == Some(true) {
-            args.push("style: \"italic\"".into());
-        }
-        if let Some(color) = props.color {
-            args.push(format!("fill: rgb({})", typst_str(&color.hex())));
-        }
-
-        let mut expr = format!("text({}, {})", self.spread(args.join(", ")), content);
         if let Some((side @ BorderSide::Line { width, .. }, space)) = props.border {
             expr = format!("box(stroke: {}, inset: {}, {expr})", stroke(side), pt(space + width));
         }
