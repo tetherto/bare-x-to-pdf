@@ -1723,11 +1723,24 @@ fn tuple(items: &[String]) -> String {
 }
 
 pub fn pt(value: f64) -> String {
-    let rounded = (crate::limits::finite(value) * 1000.0).round() / 1000.0;
-    if rounded == 0.0 {
-        return "0pt".to_string();
+    let thousandths = (crate::limits::finite(value) * 1000.0).round() as i64;
+    let mut out = String::with_capacity(12);
+    if thousandths < 0 {
+        out.push('-');
     }
-    format!("{rounded}pt")
+    let whole = thousandths.unsigned_abs() / 1000;
+    let mut fraction = thousandths.unsigned_abs() % 1000;
+    let _ = write!(out, "{whole}");
+    if fraction != 0 {
+        let mut digits = 3;
+        while fraction % 10 == 0 {
+            fraction /= 10;
+            digits -= 1;
+        }
+        let _ = write!(out, ".{fraction:0digits$}");
+    }
+    out.push_str("pt");
+    out
 }
 
 fn hyphen_break_opportunities(text: &str) -> std::borrow::Cow<'_, str> {
@@ -1764,4 +1777,36 @@ pub fn typst_str(text: &str) -> String {
     }
     out.push('"');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pt;
+
+    fn reference(value: f64) -> String {
+        let rounded = (crate::limits::finite(value) * 1000.0).round() / 1000.0;
+        if rounded == 0.0 {
+            return "0pt".to_string();
+        }
+        format!("{rounded}pt")
+    }
+
+    #[test]
+    fn lengths_print_like_rounded_floats() {
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut values = vec![0.0, -0.0, 0.0004, -0.0004, 0.0005, -0.0005, 0.001, 1.0, -1.0, 9.958, -2.691, 72.1, 71.9, 0.35, 1e6, -1e6, 1e9, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.1 + 0.2, 100.0005, 999.9995, 12.3456789];
+        for _ in 0..200_000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let unit = (seed >> 11) as f64 / (1u64 << 53) as f64;
+            values.push((unit - 0.5) * 2_000.0);
+            values.push((unit - 0.5) * 20.0);
+            values.push(((unit - 0.5) * 4_000_000.0).round() / 1000.0);
+            values.push((unit * 20_000.0).round() / 20.0);
+        }
+        for value in values {
+            assert_eq!(pt(value), reference(value), "{value:?}");
+        }
+    }
 }
