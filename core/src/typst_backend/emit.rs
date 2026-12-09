@@ -105,8 +105,19 @@ struct Emitter<'a> {
 struct CellOut {
     colspan: usize,
     rowspan: usize,
-    args: Vec<String>,
+    format: String,
     body: String,
+}
+
+type SideKey = (u8, u64, (u8, u8, u8), LineStyle);
+type CellKey = (Option<(u8, u8, u8)>, [SideKey; 4], [u64; 4], Option<Align>, VAlign);
+
+fn side_key(side: BorderSide) -> SideKey {
+    match side {
+        BorderSide::Unset => (0, 0, (0, 0, 0), LineStyle::Solid),
+        BorderSide::None => (1, 0, (0, 0, 0), LineStyle::Solid),
+        BorderSide::Line { width, color, style } => (2, width.to_bits(), (color.0, color.1, color.2), style),
+    }
 }
 
 impl Emitter<'_> {
@@ -1410,6 +1421,7 @@ impl Emitter<'_> {
         defaults.merge(&table.cell_margins);
 
         let mut cells: Vec<CellOut> = Vec::new();
+        let mut formats: HashMap<CellKey, (String, usize)> = HashMap::new();
         let mut open: HashMap<usize, usize> = HashMap::new();
         let last_row = table.rows.len() - 1;
 
@@ -1491,24 +1503,14 @@ impl Emitter<'_> {
                     _ => 0.0,
                 };
 
-                let mut args = Vec::new();
-                if let Some(fill) = cell.shading {
-                    args.push(format!("fill: rgb({})", typst_str(&fill.hex())));
-                }
-                args.push(format!(
-                    "stroke: (top: {}, bottom: {}, left: {}, right: {})",
-                    stroke(borders[0].1),
-                    stroke(borders[1].1),
-                    stroke(borders[2].1),
-                    stroke(borders[3].1)
-                ));
-                args.push(format!(
-                    "inset: (top: {}, bottom: {}, left: {}, right: {})",
-                    pt(top + border_top),
-                    pt(bottom),
-                    pt(margins.left.unwrap_or(0.0)),
-                    pt(margins.right.unwrap_or(0.0))
-                ));
+                let insets = [top + border_top, bottom, margins.left.unwrap_or(0.0), margins.right.unwrap_or(0.0)];
+                let key: CellKey = (
+                    cell.shading.map(|fill| (fill.0, fill.1, fill.2)),
+                    [side_key(borders[0].1), side_key(borders[1].1), side_key(borders[2].1), side_key(borders[3].1)],
+                    insets.map(f64::to_bits),
+                    cell.halign,
+                    cell.valign,
+                );
                 if borders.iter().any(|(_, side)| is_double(side)) {
                     body = format!(
                         "#dbl({}, {}, {}, {}, {}, {}, {}, {})[{body}]",
@@ -1522,22 +1524,52 @@ impl Emitter<'_> {
                         pt(margins.right.unwrap_or(0.0))
                     );
                 }
-                let h = match cell.halign {
-                    Some(Align::Center) => "center",
-                    Some(Align::Right) => "right",
-                    _ => "left",
+                let format = match formats.get(&key) {
+                    Some((format, saved)) => {
+                        self.saved.set(self.saved.get() + saved);
+                        format.clone()
+                    }
+                    None => {
+                        let mut args = Vec::new();
+                        if let Some(fill) = cell.shading {
+                            args.push(format!("fill: rgb({})", typst_str(&fill.hex())));
+                        }
+                        args.push(format!(
+                            "stroke: (top: {}, bottom: {}, left: {}, right: {})",
+                            stroke(borders[0].1),
+                            stroke(borders[1].1),
+                            stroke(borders[2].1),
+                            stroke(borders[3].1)
+                        ));
+                        args.push(format!(
+                            "inset: (top: {}, bottom: {}, left: {}, right: {})",
+                            pt(insets[0]),
+                            pt(insets[1]),
+                            pt(insets[2]),
+                            pt(insets[3])
+                        ));
+                        let h = match cell.halign {
+                            Some(Align::Center) => "center",
+                            Some(Align::Right) => "right",
+                            _ => "left",
+                        };
+                        match cell.valign {
+                            VAlign::Center => args.push(format!("align: {h} + horizon")),
+                            VAlign::Bottom => args.push(format!("align: {h} + bottom")),
+                            VAlign::Top if h != "left" => args.push(format!("align: {h} + top")),
+                            VAlign::Top => {}
+                        }
+                        let before = self.saved.get();
+                        let format = self.spread(args.join(", "));
+                        formats.insert(key, (format.clone(), self.saved.get() - before));
+                        format
+                    }
                 };
-                match cell.valign {
-                    VAlign::Center => args.push(format!("align: {h} + horizon")),
-                    VAlign::Bottom => args.push(format!("align: {h} + bottom")),
-                    VAlign::Top if h != "left" => args.push(format!("align: {h} + top")),
-                    VAlign::Top => {}
-                }
 
                 cells.push(CellOut {
                     colspan: crate::limits::span(cell.span),
                     rowspan: 1,
-                    args,
+                    format,
                     body,
                 });
                 column += crate::limits::span(cell.span);
@@ -1573,7 +1605,7 @@ impl Emitter<'_> {
                 if c.rowspan > 1 {
                     args.push(format!("rowspan: {}", c.rowspan));
                 }
-                args.push(self.spread(c.args.join(", ")));
+                args.push(c.format.clone());
                 format!("table.cell({})[{}]", args.join(", "), c.body)
             })
             .collect();
