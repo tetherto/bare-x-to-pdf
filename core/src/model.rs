@@ -192,7 +192,7 @@ pub struct ListLabel {
     pub tab_pos: Option<f64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Align {
     #[default]
     Left,
@@ -369,7 +369,7 @@ pub enum BorderSide {
     Line { width: f64, color: Color, style: LineStyle },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum LineStyle {
     #[default]
     Solid,
@@ -437,7 +437,7 @@ impl CellMargins {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum VAlign {
     #[default]
     Top,
