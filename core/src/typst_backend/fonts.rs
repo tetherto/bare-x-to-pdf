@@ -36,7 +36,36 @@ struct File {
 struct Face {
     file: usize,
     index: u32,
+    vertical: Option<Vertical>,
     font: OnceLock<Option<Font>>,
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Clone, Copy)]
+struct Vertical {
+    ascender: i16,
+    descender: i16,
+    line_gap: i16,
+    units_per_em: u16,
+}
+
+impl Vertical {
+    fn of(face: &ttf_parser::Face) -> Vertical {
+        Vertical {
+            ascender: face.ascender(),
+            descender: face.descender(),
+            line_gap: face.line_gap(),
+            units_per_em: face.units_per_em(),
+        }
+    }
+
+    fn metrics(self) -> FontMetricsEm {
+        let upm = self.units_per_em as f64;
+        FontMetricsEm {
+            ascender: self.ascender as f64 / upm,
+            descender: self.descender.abs() as f64 / upm,
+            line_gap: self.line_gap.max(0) as f64 / upm,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, PartialEq)]
@@ -44,7 +73,7 @@ struct Indexed {
     file: String,
     size: u64,
     head: u64,
-    faces: Vec<(u32, FontInfo)>,
+    faces: Vec<(u32, FontInfo, Vertical)>,
 }
 
 impl std::ops::Deref for FontSet {
@@ -177,11 +206,12 @@ impl FontSet {
         for (path, size, _) in stamps {
             let file = files.len();
             if let Some(entry) = indexed(path, *size).filter(|_| use_index) {
-                for (index, info) in &entry.faces {
+                for (index, info, vertical) in &entry.faces {
                     infos.push(info.clone());
                     faces.push(Face {
                         file,
                         index: *index,
+                        vertical: Some(*vertical),
                         font: OnceLock::new(),
                     });
                 }
@@ -199,6 +229,7 @@ impl FontSet {
                 faces.push(Face {
                     file,
                     index: font.index(),
+                    vertical: None,
                     font: OnceLock::from(Some(font)),
                 });
             }
@@ -306,18 +337,21 @@ impl FontSet {
             .select(key, variant)
             .or_else(|| self.book.select_family(key).next());
 
+        if let Some(vertical) = index.and_then(|i| self.faces.get(i)).and_then(|face| face.vertical) {
+            let loaded = self.loaded.clone();
+            super::warm::ahead(move || {
+                let _ = index.and_then(|i| loaded.font(i));
+            });
+            return vertical.metrics();
+        }
+
         let Some(font) = index.and_then(|i| self.font(i)) else {
             return fallback;
         };
         let Ok(face) = ttf_parser::Face::parse(font.data().as_slice(), font.index()) else {
             return fallback;
         };
-        let upm = face.units_per_em() as f64;
-        FontMetricsEm {
-            ascender: face.ascender() as f64 / upm,
-            descender: face.descender().abs() as f64 / upm,
-            line_gap: face.line_gap().max(0) as f64 / upm,
-        }
+        Vertical::of(&face).metrics()
     }
 }
 
@@ -339,7 +373,12 @@ mod tests {
                     file: path.file_name().unwrap().to_str().unwrap().to_string(),
                     size,
                     head: head_digest(&data),
-                    faces: Font::iter(data).map(|font| (font.index(), font.info().clone())).collect(),
+                    faces: Font::iter(data.clone())
+                        .map(|font| {
+                            let face = ttf_parser::Face::parse(data.as_slice(), font.index()).unwrap();
+                            (font.index(), font.info().clone(), Vertical::of(&face))
+                        })
+                        .collect(),
                 }
             })
             .collect()
@@ -373,6 +412,17 @@ mod tests {
             assert_eq!(lazy.book.info(index), eager.book.info(index));
         }
         assert_eq!(lazy.families, eager.families);
+        for family in eager.families.values() {
+            for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+                let expected = eager.measure(&family.to_lowercase(), bold, italic);
+                let indexed = lazy.measure(&family.to_lowercase(), bold, italic);
+                assert_eq!(
+                    (indexed.ascender, indexed.descender, indexed.line_gap),
+                    (expected.ascender, expected.descender, expected.line_gap),
+                    "{family} bold {bold} italic {italic}"
+                );
+            }
+        }
     }
 
     #[test]
