@@ -209,6 +209,11 @@ so that installs download only one. In a checkout, install with `npm install --f
 links all of them, then build the host prebuild with `npm run prebuild` and run `npm test`.
 The fidelity benchmark in `bench/` has its own dependencies: `cd bench && npm install`.
 
+`bare scripts/bench.js --out after.json` times `detect`, `convertSync`, `convert`, each step of
+a conversion and a cold start for every file of the corpus, and `scripts/bench-wasm.js` does
+the same for the WebAssembly addon in `prebuilds/wasi-wasm32`.
+`bare scripts/bench-compare.js before.json after.json` prints the change between two runs.
+
 ## Releases
 
 `.github/workflows/publish.yml` runs when a `v*` tag is pushed. Tag the commit whose
