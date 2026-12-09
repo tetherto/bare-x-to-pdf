@@ -493,6 +493,16 @@ impl CharExt for char {
     }
 
     fn general_category(self) -> hb_unicode_general_category_t {
+        #[cfg(feature = "std")]
+        if self.is_ascii() {
+            static ASCII: std::sync::OnceLock<[hb_unicode_general_category_t; 128]> = std::sync::OnceLock::new();
+            let categories = ASCII.get_or_init(|| {
+                core::array::from_fn(|code| {
+                    unicode_properties::general_category::UnicodeGeneralCategory::general_category(code as u8 as char)
+                })
+            });
+            return categories[self as usize];
+        }
         unicode_properties::general_category::UnicodeGeneralCategory::general_category(self)
     }
 
