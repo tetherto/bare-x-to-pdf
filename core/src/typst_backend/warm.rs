@@ -1,14 +1,19 @@
+use std::path::Path;
 use std::sync::{Mutex, Once};
 use std::thread::JoinHandle;
 
-static LIBRARY: Once = Once::new();
+static FIRST: Once = Once::new();
 static PENDING: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
 
-pub fn library() {
-    LIBRARY.call_once(|| {
+pub fn first_conversion(fonts_dir: &Path) {
+    FIRST.call_once(|| {
+        let fonts_dir = fonts_dir.to_path_buf();
+        ahead(move || {
+            let _ = super::fonts::FontSet::load(&fonts_dir);
+        });
         ahead(|| {
             let _ = typst::utils::hash128(super::world::library());
-        })
+        });
     });
 }
 
