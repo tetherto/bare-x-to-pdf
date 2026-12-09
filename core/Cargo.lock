@@ -1958,6 +1958,7 @@ dependencies = [
  "quick-xml 0.42.0",
  "ttf-parser",
  "typst",
+ "typst-eval",
  "typst-layout",
  "typst-pdf",
  "zip",

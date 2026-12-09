@@ -1,4 +1,5 @@
 mod chunks;
+mod compile;
 pub mod emit;
 pub mod fonts;
 mod images;
@@ -108,9 +109,7 @@ fn layout(emitted: emit::Emitted, fonts: FontSet) -> Result<PagedDocument, Error
     for (path, data) in emitted.files {
         world.add_file(&path, data)?;
     }
-    typst::compile::<PagedDocument>(&world)
-        .output
-        .map_err(|errors| Error::new(format!("layout failed: {}", diagnostics(&errors))))
+    compile::compile(&world, world.main_source()).map_err(|errors| Error::new(format!("layout failed: {}", diagnostics(&errors))))
 }
 
 fn export(paged: &PagedDocument, options: &PdfOptions) -> Result<Vec<u8>, Error> {
