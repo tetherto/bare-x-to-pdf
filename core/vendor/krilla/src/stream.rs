@@ -168,7 +168,7 @@ impl StreamFilter {
     pub(crate) fn apply(&self, content: &[u8]) -> Vec<u8> {
         match self {
             StreamFilter::Flate => deflate_encode(content),
-            StreamFilter::FlateMemoized => deflate_encode_memoized(content),
+            StreamFilter::FlateMemoized => deflate_encode(content),
             StreamFilter::AsciiHex => hex_encode(content),
             // Note: We don't actually encode manually with DCT, because
             // this is only used for JPEG images which are already encoded,
@@ -335,11 +335,6 @@ impl FilterStream<'_> {
             }
         }
     }
-}
-
-#[cfg_attr(feature = "comemo", comemo::memoize)]
-fn deflate_encode_memoized(data: &[u8]) -> Vec<u8> {
-    deflate_encode(data)
 }
 
 pub(crate) fn deflate_encode(data: &[u8]) -> Vec<u8> {

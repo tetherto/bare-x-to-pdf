@@ -23,3 +23,7 @@ lookups (`src/hb/glyph_cache.rs`, used by `src/hb/face.rs` and
 `core/vendor/unicode-script` is [unicode-script](https://github.com/unicode-rs/unicode-script)
 0.5.9, under the MIT or Apache-2.0 license in that directory, with one change: `char::script`
 answers for ASCII characters without searching the script table.
+
+`core/vendor/krilla` is [krilla](https://github.com/LaurenzV/krilla) 0.8.2, under the MIT or
+Apache-2.0 license, with changes to how glyph runs are written (`src/content.rs`,
+`src/text/`).
