@@ -47,6 +47,7 @@ enum Stage<'a> {
     Read {
         input: Cow<'a, [u8]>,
         reader: Reader,
+        compound: bool,
         fonts_dir: PathBuf,
     },
     Render(Render),
@@ -56,11 +57,12 @@ enum Stage<'a> {
 impl<'a> Job<'a> {
     pub fn new(input: impl Into<Cow<'a, [u8]>>, from: &str, to: &str, options: &Options) -> Result<Job<'a>, Error> {
         let input = input.into();
-        let reader = Reader::for_input(&input, from, to)?;
+        let (reader, compound) = Reader::for_input(&input, from, to)?;
         Ok(Job {
             stage: Stage::Read {
                 input,
                 reader,
+                compound,
                 fonts_dir: options.fonts_dir.to_path_buf(),
             },
         })
@@ -68,7 +70,13 @@ impl<'a> Job<'a> {
 
     pub fn step(&mut self) -> Result<Option<Vec<u8>>, Error> {
         match std::mem::replace(&mut self.stage, Stage::Finished) {
-            Stage::Read { input, reader, fonts_dir } => {
+            Stage::Read {
+                input,
+                reader,
+                compound,
+                fonts_dir,
+            } => {
+                let reader = if compound { reader.for_compound(&input) } else { reader };
                 let document = reader.read(&input)?;
                 drop(input);
                 self.stage = Stage::Render(Render::new(document, &fonts_dir)?);
@@ -100,28 +108,35 @@ enum Reader {
 }
 
 impl Reader {
-    fn for_input(input: &[u8], from: &str, to: &str) -> Result<Reader, Error> {
-        let compound = input.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]).then(|| compound_kind(input)).flatten();
-        let from = match from {
-            "doc" | "dot" if input.starts_with(b"PK") => "docx",
-            "xls" | "xlt" if input.starts_with(b"PK") => "xlsx",
-            "doc" | "dot" | "docx" | "docm" | "dotx" | "dotm" if compound == Some("xls") => "xls",
-            "xls" | "xlt" | "xlsx" | "xlsm" | "xltx" | "xltm" if compound == Some("doc") => "doc",
-            "docx" | "docm" | "dotx" | "dotm" if input.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) => "doc",
-            "odt" | "ott" if input.starts_with(b"<") || input.starts_with(&[0xEF, 0xBB, 0xBF]) => "fodt",
-            other => other,
-        };
+    fn for_input(input: &[u8], from: &str, to: &str) -> Result<(Reader, bool), Error> {
+        let compound = input.starts_with(&COMPOUND_MAGIC);
+        if let Some(reader) = Reader::named(declared(input, from, None), to) {
+            return Ok((reader, compound && matches!(reader, Reader::Doc | Reader::Xls | Reader::Xlsx)));
+        }
+        let from = declared(input, from, compound.then(|| compound_kind(input)).flatten());
+        Err(Error::new(format!("conversion from {from} to {to} is not supported")))
+    }
+
+    fn named(from: &str, to: &str) -> Option<Reader> {
         match (from, to) {
-            ("docx" | "docm" | "dotx" | "dotm", "pdf") => Ok(Reader::Docx),
-            ("doc" | "dot", "pdf") => Ok(Reader::Doc),
-            ("odt" | "ott" | "fodt", "pdf") => Ok(Reader::Odt),
-            ("xlsx" | "xlsm" | "xltx" | "xltm", "pdf") => Ok(Reader::Xlsx),
-            ("odp" | "otp" | "fodp", "pdf") => Ok(Reader::Odp),
-            ("ods" | "ots" | "fods", "pdf") => Ok(Reader::Ods),
-            ("xls" | "xlt", "pdf") => Ok(Reader::Xls),
-            ("md" | "markdown", "pdf") => Ok(Reader::Markdown),
-            ("pptx", "pdf") => Ok(Reader::Pptx),
-            _ => Err(Error::new(format!("conversion from {from} to {to} is not supported"))),
+            ("docx" | "docm" | "dotx" | "dotm", "pdf") => Some(Reader::Docx),
+            ("doc" | "dot", "pdf") => Some(Reader::Doc),
+            ("odt" | "ott" | "fodt", "pdf") => Some(Reader::Odt),
+            ("xlsx" | "xlsm" | "xltx" | "xltm", "pdf") => Some(Reader::Xlsx),
+            ("odp" | "otp" | "fodp", "pdf") => Some(Reader::Odp),
+            ("ods" | "ots" | "fods", "pdf") => Some(Reader::Ods),
+            ("xls" | "xlt", "pdf") => Some(Reader::Xls),
+            ("md" | "markdown", "pdf") => Some(Reader::Markdown),
+            ("pptx", "pdf") => Some(Reader::Pptx),
+            _ => None,
+        }
+    }
+
+    fn for_compound(self, input: &[u8]) -> Reader {
+        match (self, compound_kind(input)) {
+            (Reader::Doc, Some("xls")) => Reader::Xls,
+            (Reader::Xls | Reader::Xlsx, Some("doc")) => Reader::Doc,
+            (reader, _) => reader,
         }
     }
 
@@ -137,6 +152,20 @@ impl Reader {
             Reader::Markdown => markdown::read(input),
             Reader::Pptx => pptx::read(input),
         }
+    }
+}
+
+const COMPOUND_MAGIC: [u8; 4] = [0xD0, 0xCF, 0x11, 0xE0];
+
+fn declared<'f>(input: &[u8], from: &'f str, compound: Option<&str>) -> &'f str {
+    match from {
+        "doc" | "dot" if input.starts_with(b"PK") => "docx",
+        "xls" | "xlt" if input.starts_with(b"PK") => "xlsx",
+        "doc" | "dot" | "docx" | "docm" | "dotx" | "dotm" if compound == Some("xls") => "xls",
+        "xls" | "xlt" | "xlsx" | "xlsm" | "xltx" | "xltm" if compound == Some("doc") => "doc",
+        "docx" | "docm" | "dotx" | "dotm" if input.starts_with(&COMPOUND_MAGIC) => "doc",
+        "odt" | "ott" if input.starts_with(b"<") || input.starts_with(&[0xEF, 0xBB, 0xBF]) => "fodt",
+        other => other,
     }
 }
 
