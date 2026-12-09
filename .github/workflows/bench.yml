@@ -77,7 +77,7 @@ jobs:
             bare "$SCRIPT" --rounds "$ROUNDS" --filter "$FILTER" --out "$out/new-$run.json"
           done
           version=$(node -p "require(process.argv[1]).version" "$base/package.json")
-          bare scripts/bench-compare.js "$out" --markdown --label "$TARGET against bare-x-to-pdf $version" >> "$GITHUB_STEP_SUMMARY"
+          bare scripts/bench-compare.js "$out" --markdown --label "$TARGET against bare-x-to-pdf $version" | tee -a "$GITHUB_STEP_SUMMARY"
         env:
           RUNS: ${{ inputs.runs || '3' }}
           ROUNDS: ${{ inputs.rounds || '7' }}

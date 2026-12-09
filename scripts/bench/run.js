@@ -268,6 +268,7 @@ async function main(wasm, load) {
   const result = {
     host: wasm ? 'wasi-wasm32' : `${Bare.platform}-${Bare.arch}`,
     bare: Bare.version,
+    library: typeof flags.lib === 'string' ? flags.lib : null,
     rounds,
     loadMs: loaded.loadMs,
     files: [],

@@ -134,11 +134,12 @@ for (const entry of paired) {
   )
 }
 
+const sameLibrary = (base.library || null) === (next.library || null)
 const coldAfter = new Map(next.cold.map((entry) => [entry.file, entry]))
 for (const entry of base.cold) {
   const now = coldAfter.get(entry.file)
   if (!now) continue
-  add('cold load', entry.file, entry.loadMs, now.loadMs)
+  if (sameLibrary) add('cold load', entry.file, entry.loadMs, now.loadMs)
   add('cold first conversion', entry.file, entry.firstMs, now.firstMs)
 }
 
@@ -176,16 +177,23 @@ function markdown() {
     )
   ])
   const loads = group('cold load')
-  const firsts = group('cold first conversion')
-  const cold = firsts.map((row, i) => [
+  const cold = group('cold first conversion').map((row, i) => [
     row.name,
-    round(loads[i].before),
-    round(loads[i].after),
-    percent(loads[i]),
+    ...(sameLibrary ? [round(loads[i].before), round(loads[i].after), percent(loads[i])] : []),
     round(row.before),
     round(row.after),
     percent(row)
   ])
+  const coldHead = [
+    'File',
+    ...(sameLibrary ? ['Load before', 'Load after', 'Faster by'] : []),
+    'First before',
+    'First after',
+    'Faster by'
+  ]
+  const loadNote = sameLibrary
+    ? []
+    : ['Load times are left out: the two builds are loaded from different places.', '']
   return [
     `### Benchmark${flags.label ? `: ${flags.label}` : ''}`,
     '',
@@ -200,18 +208,8 @@ function markdown() {
     ...table(['Format', ...METRICS.map(([metric]) => metric)], perFormat),
     '#### First conversion in a fresh process, ms',
     '',
-    ...table(
-      [
-        'File',
-        'Load before',
-        'Load after',
-        'Faster by',
-        'First before',
-        'First after',
-        'Faster by'
-      ],
-      cold
-    ),
+    ...table(coldHead, cold),
+    ...loadNote,
     '<details><summary>convertSync per file, ms</summary>',
     '',
     ...table(['File', 'Baseline', 'Current', 'Faster by'], group('file convertSync').map(plain)),
