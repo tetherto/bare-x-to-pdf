@@ -15,9 +15,10 @@ limitations under the License.
 ## Third-party sources
 
 `core/vendor/rustybuzz` is [rustybuzz](https://github.com/harfbuzz/rustybuzz) 0.20.1, under the
-MIT license in `core/vendor/rustybuzz/LICENSE`, with one change: a per-thread cache of glyph
+MIT license in `core/vendor/rustybuzz/LICENSE`, with two changes: a per-thread cache of glyph
 lookups (`src/hb/glyph_cache.rs`, used by `src/hb/face.rs` and
-`src/hb/ot/layout/GPOS/pair_pos.rs`).
+`src/hb/ot/layout/GPOS/pair_pos.rs`) and a table of the general categories of ASCII characters
+(`src/hb/unicode.rs`).
 
 `core/vendor/unicode-script` is [unicode-script](https://github.com/unicode-rs/unicode-script)
 0.5.9, under the MIT or Apache-2.0 license in that directory, with one change: `char::script`
