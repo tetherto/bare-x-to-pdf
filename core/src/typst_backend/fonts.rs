@@ -2,7 +2,6 @@ use crate::error::Error;
 use crate::model::Generic;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
@@ -30,6 +29,7 @@ pub struct Loaded {
 
 struct File {
     path: PathBuf,
+    head: Option<u64>,
     data: OnceLock<Option<Bytes>>,
 }
 
@@ -77,6 +77,7 @@ struct Cached {
 }
 
 static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
+static DISTRUSTED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 fn stamps(dir: &Path) -> Result<Vec<Stamp>, Error> {
     let mut stamps: Vec<Stamp> = std::fs::read_dir(dir)
@@ -105,28 +106,22 @@ fn bundled() -> &'static [Indexed] {
     BUNDLED.get_or_init(|| serde_json::from_str(include_str!("bundled-fonts.index")).unwrap_or_default())
 }
 
-fn head_digest(path: &Path) -> Option<u64> {
-    let mut file = std::fs::File::open(path).ok()?;
-    let mut head = [0u8; HEAD_BYTES];
-    let mut filled = 0;
-    while filled < HEAD_BYTES {
-        match file.read(&mut head[filled..]) {
-            Ok(0) => break,
-            Ok(read) => filled += read,
-            Err(_) => return None,
-        }
-    }
-    Some(digest(&head[..filled]))
-}
-
-fn digest(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3))
+fn head_digest(data: &[u8]) -> u64 {
+    data[..data.len().min(HEAD_BYTES)]
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3))
 }
 
 fn indexed(path: &Path, size: u64) -> Option<&'static Indexed> {
     let name = path.file_name()?.to_str()?;
     let entry = bundled().iter().find(|entry| entry.file == name && entry.size == size)?;
-    (head_digest(path) == Some(entry.head)).then_some(entry)
+    let distrusted = DISTRUSTED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).iter().any(|known| known == path);
+    (!distrusted).then_some(entry)
+}
+
+fn distrust(path: &Path) {
+    DISTRUSTED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(path.to_path_buf());
+    *CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 }
 
 impl Loaded {
@@ -135,7 +130,16 @@ impl Loaded {
         face.font
             .get_or_init(|| {
                 let file = &self.files[face.file];
-                let data = file.data.get_or_init(|| std::fs::read(&file.path).ok().map(Bytes::new)).clone()?;
+                let data = file
+                    .data
+                    .get_or_init(|| {
+                        let data = std::fs::read(&file.path).ok()?;
+                        if file.head.is_some_and(|head| head_digest(&data) != head) {
+                            distrust(&file.path);
+                        }
+                        Some(Bytes::new(data))
+                    })
+                    .clone()?;
                 Font::new(data, face.index)
             })
             .clone()
@@ -178,6 +182,7 @@ impl FontSet {
                 }
                 files.push(File {
                     path: path.clone(),
+                    head: Some(entry.head),
                     data: OnceLock::new(),
                 });
                 continue;
@@ -194,6 +199,7 @@ impl FontSet {
             }
             files.push(File {
                 path: path.clone(),
+                head: None,
                 data: OnceLock::from(Some(data)),
             });
         }
@@ -327,7 +333,7 @@ mod tests {
                 Indexed {
                     file: path.file_name().unwrap().to_str().unwrap().to_string(),
                     size,
-                    head: head_digest(&path).unwrap(),
+                    head: head_digest(&data),
                     faces: Font::iter(data).map(|font| (font.index(), font.info().clone())).collect(),
                 }
             })
@@ -365,7 +371,7 @@ mod tests {
     }
 
     #[test]
-    fn a_font_that_only_shares_a_name_and_size_is_read_from_disk() {
+    fn a_changed_font_with_a_bundled_name_and_size_is_distrusted_once_read() {
         let source = root().join("fonts/LiberationSans-Regular.ttf");
         let dir = std::env::temp_dir().join(format!("simple-converter-fonts-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -373,10 +379,15 @@ mod tests {
         data[20] ^= 0xff;
         let copy = dir.join("LiberationSans-Regular.ttf");
         std::fs::write(&copy, &data).unwrap();
-        let known = indexed(&source, data.len() as u64).is_some();
-        let changed = indexed(&copy, data.len() as u64).is_some();
+        let size = data.len() as u64;
+        let stamps = stamps(&dir).unwrap();
+        let set = FontSet::read(&dir, &stamps, true).unwrap();
+        let taken_from_index = set.faces[0].font.get().is_none();
+        let _ = set.font(0);
+        let trusted_afterwards = indexed(&copy, size).is_some();
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(known);
-        assert!(!changed);
+        assert!(taken_from_index);
+        assert!(!trusted_afterwards);
+        assert!(indexed(&source, size).is_some());
     }
 }
