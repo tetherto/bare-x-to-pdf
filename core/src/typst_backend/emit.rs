@@ -1,6 +1,7 @@
 use super::fonts::FontSet;
 use crate::model::*;
 use std::cell::{Cell, RefCell};
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -8,11 +9,13 @@ const DEFAULT_FONT: &str = "Calibri";
 const DEFAULT_SIZE: f64 = 11.0;
 const DEFAULT_CELL_MARGIN_X: f64 = 5.4;
 const TEXT_SHIFT: f64 = 0.1;
+const SHARED_ARGS_MIN: usize = 16;
 
 pub const CUT_LABEL: &str = "sc-cut";
 
 pub struct Emitted {
     pub source: String,
+    pub unshared_len: usize,
     pub files: Vec<(String, Vec<u8>)>,
     pub block_sizes: Vec<Vec<usize>>,
     pub uses_total_pages: bool,
@@ -59,15 +62,22 @@ fn run(doc: &Document, fonts: &FontSet, parts: &[(usize, std::ops::Range<usize>)
         uses_total_pages: Cell::new(false),
         drop_leading_gap: Cell::new(chunk.is_some_and(|c| c.resumed)),
         multi_column: false,
+        shared: RefCell::new(HashMap::new()),
+        definitions: RefCell::new(String::new()),
+        saved: Cell::new(0),
     };
     emitter.preamble();
+    let preamble_len = emitter.out.len();
     for (position, (index, range)) in parts.iter().enumerate() {
         if let Some(section) = doc.sections.get(*index) {
             emitter.section(*index, section, range, position == 0);
         }
     }
+    let unshared_len = emitter.out.len() + emitter.saved.get();
+    emitter.out.insert_str(preamble_len, &emitter.definitions.borrow());
     Emitted {
         source: emitter.out,
+        unshared_len,
         files: emitter.files.into_inner(),
         block_sizes: emitter.block_sizes.into_inner(),
         uses_total_pages: emitter.uses_total_pages.get(),
@@ -87,6 +97,9 @@ struct Emitter<'a> {
     uses_total_pages: Cell<bool>,
     drop_leading_gap: Cell<bool>,
     multi_column: bool,
+    shared: RefCell<HashMap<String, usize>>,
+    definitions: RefCell<String>,
+    saved: Cell<usize>,
 }
 
 struct CellOut {
@@ -97,6 +110,25 @@ struct CellOut {
 }
 
 impl Emitter<'_> {
+    fn spread(&self, args: String) -> String {
+        if args.len() < SHARED_ARGS_MIN {
+            return args;
+        }
+        let mut shared = self.shared.borrow_mut();
+        let next = shared.len();
+        let length = args.len();
+        let index = match shared.entry(args) {
+            Entry::Occupied(known) => *known.get(),
+            Entry::Vacant(new) => {
+                let _ = writeln!(self.definitions.borrow_mut(), "#let xv{next} = arguments({})", new.key());
+                *new.insert(next)
+            }
+        };
+        let reference = format!("..xv{index}");
+        self.saved.set(self.saved.get() + length - reference.len());
+        reference
+    }
+
     fn preamble(&mut self) {
         let default = self.doc.first_paragraph().map(|p| p.mark.clone()).unwrap_or_default();
         let family = self.family(&default);
@@ -270,7 +302,7 @@ impl Emitter<'_> {
         for (index, block) in blocks.iter().enumerate() {
             let emit = top.is_none_or(|(_, range)| range.contains(&index));
             let leading = emit && top.is_some() && self.drop_leading_gap.replace(false);
-            let start = out.len();
+            let start = out.len() + self.saved.get();
             let first_in_group = match block {
                 Block::Paragraph(_) => keys[index].is_none() || index == 0 || keys[index - 1] != keys[index],
                 _ => true,
@@ -333,7 +365,7 @@ impl Emitter<'_> {
             }
             if top.is_some() && self.chunk.is_none() {
                 if let Some(sizes) = self.block_sizes.borrow_mut().last_mut() {
-                    sizes.push(out.len() - start);
+                    sizes.push(out.len() + self.saved.get() - start);
                 }
             }
         }
@@ -544,14 +576,14 @@ impl Emitter<'_> {
         }
 
         let body: String = items.concat();
-        let mut expr = format!(
-            "par(leading: {}, justify: {}, first-line-indent: (amount: {}, all: true), hanging-indent: {})[{}]",
+        let shape = format!(
+            "leading: {}, justify: {}, first-line-indent: (amount: {}, all: true), hanging-indent: {}",
             pt(leading),
             align == Align::Justify,
             pt(first),
-            pt(hanging),
-            body
+            pt(hanging)
         );
+        let mut expr = format!("par({})[{}]", self.spread(shape), body);
 
         let right_indent = right;
         let mut pad_left = left - hanging + wrap_left;
@@ -811,7 +843,7 @@ impl Emitter<'_> {
             args.push(format!("fill: rgb({})", typst_str(&color.hex())));
         }
 
-        let mut expr = format!("text({}, {})", args.join(", "), content);
+        let mut expr = format!("text({}, {})", self.spread(args.join(", ")), content);
         if let Some((side @ BorderSide::Line { width, .. }, space)) = props.border {
             expr = format!("box(stroke: {}, inset: {}, {expr})", stroke(side), pt(space + width));
         }
@@ -1541,7 +1573,7 @@ impl Emitter<'_> {
                 if c.rowspan > 1 {
                     args.push(format!("rowspan: {}", c.rowspan));
                 }
-                args.extend(c.args.iter().cloned());
+                args.push(self.spread(c.args.join(", ")));
                 format!("table.cell({})[{}]", args.join(", "), c.body)
             })
             .collect();
