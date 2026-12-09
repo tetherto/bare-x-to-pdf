@@ -72,10 +72,11 @@ impl Render {
         let loaded = std::env::var("SIMPLE_CONVERTER_LOAD_TYPST").ok();
         if let Some(path) = &loaded {
             emitted.source = std::fs::read_to_string(path).map_err(|e| Error::new(format!("cannot read typst source: {e}")))?;
+            emitted.unshared_len = emitted.source.len();
         }
-        crate::limits::check_layout_source(emitted.source.len())?;
+        crate::limits::check_layout_source(emitted.unshared_len)?;
 
-        if loaded.is_none() && !self.has_notes() && emitted.source.len() > chunks::CHUNK_SOURCE_BYTES {
+        if loaded.is_none() && !self.has_notes() && emitted.unshared_len > chunks::CHUNK_SOURCE_BYTES {
             let block_sizes = std::mem::take(&mut emitted.block_sizes);
             return Ok(Stage::Chunked(chunks::ChunkedRender::new(block_sizes, emitted.uses_total_pages)));
         }
