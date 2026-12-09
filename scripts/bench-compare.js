@@ -75,7 +75,7 @@ for (const entry of base.cold) {
   const now = coldAfter.get(entry.file)
   if (!now) continue
   add('cold load', entry.file, entry.loadMs, now.loadMs)
-  add('cold first convertSync', entry.file, entry.firstMs, now.firstMs)
+  add('cold first conversion', entry.file, entry.firstMs, now.firstMs)
 }
 
 let group = null

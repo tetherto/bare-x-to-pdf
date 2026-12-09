@@ -107,8 +107,12 @@ function inputs() {
     const file = `generated/markdown-${paragraphs}-paragraphs.md`
     list.push({ file, format: 'md', bytes: bigMarkdown(paragraphs) })
   }
-  const filter = typeof flags.filter === 'string' ? flags.filter : null
-  return filter ? list.filter((input) => input.file.includes(filter)) : list
+  return list.filter((input) => selected(input.file))
+}
+
+function selected(file) {
+  if (typeof flags.filter !== 'string') return true
+  return flags.filter.split(',').some((part) => file.includes(part))
 }
 
 function stagedRun(binding, converter, input) {
@@ -178,12 +182,14 @@ async function measure(loaded, input) {
 
 function cold(load, file) {
   const loaded = timedLoad(load)
-  const bytes = fs.readFileSync(path.join(root, file))
-  const format = path.extname(file).slice(1)
+  const input = {
+    bytes: fs.readFileSync(path.join(root, file)),
+    format: path.extname(file).slice(1)
+  }
   const start = now()
-  loaded.converter.convertSync(bytes, { from: format, to: 'pdf' })
+  const { stages } = stagedRun(loaded.binding, loaded.converter, input)
   const firstMs = now() - start
-  console.log(JSON.stringify({ file, loadMs: loaded.loadMs, firstMs }))
+  console.log(JSON.stringify({ file, loadMs: loaded.loadMs, firstMs, stages }))
 }
 
 function measureCold(file) {
@@ -195,11 +201,14 @@ function measureCold(file) {
     const line = result.stdout.toString().trim().split('\n').pop()
     runs.push({ ...JSON.parse(line), processMs })
   }
+  const stages = {}
+  for (const stage of STAGES) stages[stage] = median(runs.map((run) => run.stages[stage]))
   return {
     file,
     loadMs: median(runs.map((run) => run.loadMs)),
     firstMs: median(runs.map((run) => run.firstMs)),
-    processMs: median(runs.map((run) => run.processMs))
+    processMs: median(runs.map((run) => run.processMs)),
+    stages
   }
 }
 
@@ -238,9 +247,15 @@ function report(result) {
     console.log(cells.join('\t'))
   }
   console.log('cold start in a fresh process, ms')
-  console.log(['file', 'load', 'first convertSync', 'whole process'].join('\t'))
+  console.log(['file', 'load', 'first conversion', ...STAGES, 'whole process'].join('\t'))
   for (const entry of result.cold) {
-    const cells = [entry.file, round(entry.loadMs), round(entry.firstMs), round(entry.processMs)]
+    const cells = [
+      entry.file,
+      round(entry.loadMs),
+      round(entry.firstMs),
+      ...STAGES.map((stage) => round(entry.stages[stage])),
+      round(entry.processMs)
+    ]
     console.log(cells.join('\t'))
   }
 }
@@ -262,8 +277,7 @@ async function main(wasm, load) {
   }
   if (flags['no-cold'] !== true) {
     for (const file of COLD_FILES) {
-      if (typeof flags.filter === 'string' && !file.includes(flags.filter)) continue
-      result.cold.push(measureCold(file))
+      if (selected(file)) result.cold.push(measureCold(file))
     }
   }
   report(result)
