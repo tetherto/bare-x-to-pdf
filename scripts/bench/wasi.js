@@ -2,8 +2,9 @@ const fs = require('bare-fs')
 const path = require('bare-path')
 const crypto = require('bare-crypto')
 const { MemoryDirectory } = require('bare-wasi/memory')
+const lib = require('./lib')
 
-const dir = path.join(__dirname, '..', '..', 'fonts')
+const dir = path.join(lib, 'fonts')
 const fonts = {}
 for (const font of fs.readdirSync(dir)) fonts[font] = fs.readFileSync(path.join(dir, font))
 

@@ -8,6 +8,7 @@ const flags = parseFlags(Bare.argv.slice(2))
 const rounds = Number(flags.rounds || 9)
 const budgetMs = Number(flags.budget || 4000)
 const coldRuns = Number(flags['cold-runs'] || 5)
+const library = typeof flags.lib === 'string' ? ['--lib', flags.lib] : []
 
 const COLD_FILES = [
   'bench/corpus/sdk-sample.docx',
@@ -196,7 +197,7 @@ function measureCold(file) {
   const runs = []
   for (let i = 0; i < coldRuns; i++) {
     const start = now()
-    const result = spawnSync(Bare.argv[0], [Bare.argv[1], '--cold', file])
+    const result = spawnSync(Bare.argv[0], [Bare.argv[1], ...library, '--cold', file])
     const processMs = now() - start
     const line = result.stdout.toString().trim().split('\n').pop()
     runs.push({ ...JSON.parse(line), processMs })

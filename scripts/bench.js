@@ -1,4 +1,7 @@
+const path = require('bare-path')
+const lib = require('./bench/lib')
+
 require('./bench/run')(false, () => ({
-  converter: require('..'),
-  binding: require('../binding').binding
+  converter: require(lib),
+  binding: require(path.join(lib, 'binding')).binding
 }))
