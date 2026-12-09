@@ -1,12 +1,34 @@
+use crate::hb::glyph_cache;
 use crate::hb::ot_layout_gpos_table::ValueRecordExt;
 use crate::hb::ot_layout_gsubgpos::OT::hb_ot_apply_context_t;
 use crate::hb::ot_layout_gsubgpos::{skipping_iterator_t, Apply};
 use ttf_parser::gpos::{PairAdjustment, ValueRecord};
 
+const COVERED: u64 = 1 << 32;
+const SECOND: u32 = 1 << 16;
+const MISSING: u64 = 0;
+const EMPTY: u64 = 1;
+const ADJUSTING: u64 = 2;
+
 impl Apply for PairAdjustment<'_> {
     fn apply(&self, ctx: &mut hb_ot_apply_context_t) -> Option<()> {
         let first_glyph = ctx.buffer.cur(0).as_glyph();
-        let first_glyph_coverage_index = self.coverage().get(first_glyph)?;
+        let face = ctx.face.cache_id();
+        let table = self as *const Self as usize;
+        let first = glyph_cache::cached(face, table, u32::from(first_glyph.0), || {
+            let Some(index) = self.coverage().get(first_glyph) else {
+                return 0;
+            };
+            let class = match self {
+                Self::Format1 { .. } => 0,
+                Self::Format2 { classes, .. } => classes.0.get(first_glyph),
+            };
+            COVERED | u64::from(class) << 16 | u64::from(index)
+        });
+        if first & COVERED == 0 {
+            return None;
+        }
+        let first_glyph_coverage_index = first as u16;
 
         let mut iter = skipping_iterator_t::new(ctx, ctx.buffer.idx, false);
 
@@ -70,7 +92,20 @@ impl Apply for PairAdjustment<'_> {
             Self::Format2 {
                 classes, matrix, ..
             } => {
-                let classes = (classes.0.get(first_glyph), classes.1.get(second_glyph));
+                let second = glyph_cache::cached(face, table, SECOND | u32::from(second_glyph.0), || {
+                    u64::from(classes.1.get(second_glyph))
+                });
+                let classes = ((first >> 16) as u16, second as u16);
+
+                let pair = u32::from(classes.0) << 16 | u32::from(classes.1);
+                let kind = glyph_cache::cached(face, table + 1, pair, || match matrix.get(classes) {
+                    None => MISSING,
+                    Some(records) if records.0.is_empty() && records.1.is_empty() => EMPTY,
+                    Some(_) => ADJUSTING,
+                });
+                if kind == EMPTY {
+                    return boring(ctx, &mut iter.buf_idx, false);
+                }
 
                 let records = match matrix.get(classes) {
                     Some(v) => v,

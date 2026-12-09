@@ -7,6 +7,7 @@ use ttf_parser::opentype_layout::LayoutTable;
 use ttf_parser::{GlyphId, RgbaColor};
 
 use super::buffer::GlyphPropsFlags;
+use super::glyph_cache;
 use super::ot_layout::TableIndex;
 use super::ot_layout_common::{PositioningTable, SubstitutionTable};
 use crate::Variation;
@@ -26,7 +27,6 @@ const UNICODE_2_0_FULL_ENCODING: u16 = 4;
 const UNICODE_FULL_ENCODING: u16 = 6;
 
 /// A font face handle.
-#[derive(Clone)]
 pub struct hb_font_t<'a> {
     pub(crate) ttfp_face: ttf_parser::Face<'a>,
     pub(crate) units_per_em: u16,
@@ -35,6 +35,22 @@ pub struct hb_font_t<'a> {
     prefered_cmap_encoding_subtable: Option<u16>,
     pub(crate) gsub: Option<SubstitutionTable<'a>>,
     pub(crate) gpos: Option<PositioningTable<'a>>,
+    cache_id: u64,
+}
+
+impl Clone for hb_font_t<'_> {
+    fn clone(&self) -> Self {
+        hb_font_t {
+            ttfp_face: self.ttfp_face.clone(),
+            units_per_em: self.units_per_em,
+            pixels_per_em: self.pixels_per_em,
+            points_per_em: self.points_per_em,
+            prefered_cmap_encoding_subtable: self.prefered_cmap_encoding_subtable,
+            gsub: self.gsub.clone(),
+            gpos: self.gpos.clone(),
+            cache_id: glyph_cache::next_face_id(),
+        }
+    }
 }
 
 impl<'a> AsRef<ttf_parser::Face<'a>> for hb_font_t<'a> {
@@ -47,6 +63,7 @@ impl<'a> AsRef<ttf_parser::Face<'a>> for hb_font_t<'a> {
 impl<'a> AsMut<ttf_parser::Face<'a>> for hb_font_t<'a> {
     #[inline]
     fn as_mut(&mut self) -> &mut ttf_parser::Face<'a> {
+        self.cache_id = glyph_cache::next_face_id();
         &mut self.ttfp_face
     }
 }
@@ -63,6 +80,7 @@ impl<'a> core::ops::Deref for hb_font_t<'a> {
 impl<'a> core::ops::DerefMut for hb_font_t<'a> {
     #[inline]
     fn deref_mut(&mut self) -> &mut Self::Target {
+        self.cache_id = glyph_cache::next_face_id();
         &mut self.ttfp_face
     }
 }
@@ -88,6 +106,7 @@ impl<'a> hb_font_t<'a> {
             gsub: face.tables().gsub.map(SubstitutionTable::new),
             gpos: face.tables().gpos.map(PositioningTable::new),
             ttfp_face: face,
+            cache_id: glyph_cache::next_face_id(),
         }
     }
 
@@ -134,7 +153,19 @@ impl<'a> hb_font_t<'a> {
         self.get_nominal_glyph(c).is_some()
     }
 
-    pub(crate) fn get_nominal_glyph(&self, mut c: u32) -> Option<GlyphId> {
+    #[inline]
+    pub(crate) fn cache_id(&self) -> u64 {
+        self.cache_id
+    }
+
+    pub(crate) fn get_nominal_glyph(&self, c: u32) -> Option<GlyphId> {
+        let cached = glyph_cache::cached(self.cache_id, glyph_cache::NOMINAL_GLYPHS, c, || {
+            self.find_nominal_glyph(c).map_or(0, |glyph| u64::from(glyph.0) + 1)
+        });
+        cached.checked_sub(1).map(|glyph| GlyphId(glyph as u16))
+    }
+
+    fn find_nominal_glyph(&self, mut c: u32) -> Option<GlyphId> {
         let subtable_idx = self.prefered_cmap_encoding_subtable?;
         let subtable = self.tables().cmap?.subtables.get(subtable_idx)?;
 
@@ -156,7 +187,7 @@ impl<'a> hb_font_t<'a> {
                         // Windows seems to do, and that's hinted about at:
                         // https://docs.microsoft.com/en-us/typography/opentype/spec/recom
                         // under "Non-Standard (Symbol) Fonts".
-                        return self.get_nominal_glyph(0xF000 + c);
+                        return self.find_nominal_glyph(0xF000 + c);
                     }
                 }
 

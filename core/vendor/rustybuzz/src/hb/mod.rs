@@ -29,6 +29,7 @@ mod aat_layout_trak_table;
 mod aat_map;
 pub mod common;
 pub mod face;
+mod glyph_cache;
 mod kerning;
 mod machine_cursor;
 mod ot;

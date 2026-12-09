@@ -11,3 +11,10 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
+
+## Third-party sources
+
+`core/vendor/rustybuzz` is [rustybuzz](https://github.com/harfbuzz/rustybuzz) 0.20.1, under the
+MIT license in `core/vendor/rustybuzz/LICENSE`, with one change: a per-thread cache of glyph
+lookups (`src/hb/glyph_cache.rs`, used by `src/hb/face.rs` and
+`src/hb/ot/layout/GPOS/pair_pos.rs`).
