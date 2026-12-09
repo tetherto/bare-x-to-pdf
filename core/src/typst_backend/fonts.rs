@@ -1,16 +1,19 @@
 use crate::error::Error;
 use crate::model::Generic;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 use typst::foundations::Bytes;
-use typst::text::{Font, FontBook, FontStretch, FontStyle, FontVariant, FontWeight};
+use typst::text::{Font, FontBook, FontInfo, FontStretch, FontStyle, FontVariant, FontWeight};
 use typst::utils::LazyHash;
 
 const SANS: &str = "Liberation Sans";
 const SERIF: &str = "Liberation Serif";
 const MONO: &str = "Liberation Mono";
+const HEAD_BYTES: usize = 512;
 
 #[derive(Clone)]
 pub struct FontSet {
@@ -18,10 +21,30 @@ pub struct FontSet {
 }
 
 pub struct Loaded {
-    pub fonts: Vec<Font>,
+    files: Vec<File>,
+    faces: Vec<Face>,
     pub book: LazyHash<FontBook>,
     families: HashMap<String, String>,
     metrics: Mutex<HashMap<(String, bool, bool), FontMetricsEm>>,
+}
+
+struct File {
+    path: PathBuf,
+    data: OnceLock<Option<Bytes>>,
+}
+
+struct Face {
+    file: usize,
+    index: u32,
+    font: OnceLock<Option<Font>>,
+}
+
+#[derive(Serialize, Deserialize, PartialEq)]
+struct Indexed {
+    file: String,
+    size: u64,
+    head: u64,
+    faces: Vec<(u32, FontInfo)>,
 }
 
 impl std::ops::Deref for FontSet {
@@ -77,6 +100,48 @@ fn stamps(dir: &Path) -> Result<Vec<Stamp>, Error> {
     Ok(stamps)
 }
 
+fn bundled() -> &'static [Indexed] {
+    static BUNDLED: OnceLock<Vec<Indexed>> = OnceLock::new();
+    BUNDLED.get_or_init(|| serde_json::from_str(include_str!("bundled-fonts.index")).unwrap_or_default())
+}
+
+fn head_digest(path: &Path) -> Option<u64> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut head = [0u8; HEAD_BYTES];
+    let mut filled = 0;
+    while filled < HEAD_BYTES {
+        match file.read(&mut head[filled..]) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(_) => return None,
+        }
+    }
+    Some(digest(&head[..filled]))
+}
+
+fn digest(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3))
+}
+
+fn indexed(path: &Path, size: u64) -> Option<&'static Indexed> {
+    let name = path.file_name()?.to_str()?;
+    let entry = bundled().iter().find(|entry| entry.file == name && entry.size == size)?;
+    (head_digest(path) == Some(entry.head)).then_some(entry)
+}
+
+impl Loaded {
+    pub fn font(&self, index: usize) -> Option<Font> {
+        let face = self.faces.get(index)?;
+        face.font
+            .get_or_init(|| {
+                let file = &self.files[face.file];
+                let data = file.data.get_or_init(|| std::fs::read(&file.path).ok().map(Bytes::new)).clone()?;
+                Font::new(data, face.index)
+            })
+            .clone()
+    }
+}
+
 impl FontSet {
     pub fn load(dir: &Path) -> Result<FontSet, Error> {
         let stamps = stamps(dir)?;
@@ -87,7 +152,7 @@ impl FontSet {
             }
         }
         *cache = None;
-        let set = FontSet::read(dir, &stamps)?;
+        let set = FontSet::read(dir, &stamps, true)?;
         *cache = Some(Cached {
             dir: dir.to_path_buf(),
             stamps,
@@ -96,27 +161,56 @@ impl FontSet {
         Ok(set)
     }
 
-    fn read(dir: &Path, stamps: &[Stamp]) -> Result<FontSet, Error> {
-        let mut fonts = Vec::new();
-        for (path, _, _) in stamps {
+    fn read(dir: &Path, stamps: &[Stamp], use_index: bool) -> Result<FontSet, Error> {
+        let mut files = Vec::new();
+        let mut faces = Vec::new();
+        let mut infos = Vec::new();
+        for (path, size, _) in stamps {
+            let file = files.len();
+            if let Some(entry) = indexed(path, *size).filter(|_| use_index) {
+                for (index, info) in &entry.faces {
+                    infos.push(info.clone());
+                    faces.push(Face {
+                        file,
+                        index: *index,
+                        font: OnceLock::new(),
+                    });
+                }
+                files.push(File {
+                    path: path.clone(),
+                    data: OnceLock::new(),
+                });
+                continue;
+            }
             let Ok(data) = std::fs::read(path) else { continue };
-            fonts.extend(Font::iter(Bytes::new(data)));
+            let data = Bytes::new(data);
+            for font in Font::iter(data.clone()) {
+                infos.push(font.info().clone());
+                faces.push(Face {
+                    file,
+                    index: font.index(),
+                    font: OnceLock::from(Some(font)),
+                });
+            }
+            files.push(File {
+                path: path.clone(),
+                data: OnceLock::from(Some(data)),
+            });
         }
-        if fonts.is_empty() {
+        if faces.is_empty() {
             return Err(Error::new(format!("no fonts found in {}", dir.display())));
         }
 
-        let book = FontBook::from_fonts(&fonts);
         let mut families = HashMap::new();
-        for font in &fonts {
-            let family = &font.info().family;
-            families.entry(family.to_lowercase()).or_insert_with(|| family.to_string());
+        for info in &infos {
+            families.entry(info.family.to_lowercase()).or_insert_with(|| info.family.clone());
         }
 
         Ok(FontSet {
             loaded: Arc::new(Loaded {
-                fonts,
-                book: LazyHash::new(book),
+                files,
+                faces,
+                book: LazyHash::new(FontBook::from_infos(infos)),
                 families,
                 metrics: Mutex::new(HashMap::new()),
             }),
@@ -170,7 +264,7 @@ impl FontSet {
         if self.has_family(alias) {
             alias.to_string()
         } else {
-            self.fonts[0].info().family.to_string()
+            self.book.info(0).map(|info| info.family.clone()).unwrap_or_default()
         }
     }
 
@@ -201,7 +295,7 @@ impl FontSet {
             .select(key, variant)
             .or_else(|| self.book.select_family(key).next());
 
-        let Some(font) = index.and_then(|i| self.fonts.get(i)) else {
+        let Some(font) = index.and_then(|i| self.font(i)) else {
             return fallback;
         };
         let Ok(face) = ttf_parser::Face::parse(font.data().as_slice(), font.index()) else {
@@ -213,5 +307,76 @@ impl FontSet {
             descender: face.descender().abs() as f64 / upm,
             line_gap: face.line_gap().max(0) as f64 / upm,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
+    }
+
+    fn index_of(dir: &Path) -> Vec<Indexed> {
+        stamps(dir)
+            .unwrap()
+            .into_iter()
+            .map(|(path, size, _)| {
+                let data = Bytes::new(std::fs::read(&path).unwrap());
+                Indexed {
+                    file: path.file_name().unwrap().to_str().unwrap().to_string(),
+                    size,
+                    head: head_digest(&path).unwrap(),
+                    faces: Font::iter(data).map(|font| (font.index(), font.info().clone())).collect(),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn bundled_font_index_is_current() {
+        let path = root().join("core/src/typst_backend/bundled-fonts.index");
+        let expected = serde_json::to_string(&index_of(&root().join("fonts"))).unwrap() + "\n";
+        if std::env::var_os("SIMPLE_CONVERTER_WRITE_FONT_INDEX").is_some() {
+            std::fs::write(&path, &expected).unwrap();
+        }
+        let committed = std::fs::read_to_string(&path).unwrap();
+        assert!(committed == expected, "run the tests with SIMPLE_CONVERTER_WRITE_FONT_INDEX=1 to refresh {}", path.display());
+    }
+
+    #[test]
+    fn indexed_fonts_match_fonts_read_from_disk() {
+        let dir = root().join("fonts");
+        let stamps = stamps(&dir).unwrap();
+        let lazy = FontSet::read(&dir, &stamps, true).unwrap();
+        let eager = FontSet::read(&dir, &stamps, false).unwrap();
+        assert!(lazy.faces.iter().all(|face| face.font.get().is_none()), "the bundled fonts are not in the index");
+        assert!(eager.faces.iter().all(|face| face.font.get().is_some()));
+        assert_eq!(lazy.faces.len(), eager.faces.len());
+        for index in 0..eager.faces.len() {
+            let expected = eager.font(index).unwrap();
+            let loaded = lazy.font(index).unwrap();
+            assert!(loaded == expected, "font {index} differs");
+            assert_eq!(lazy.book.info(index), Some(loaded.info()));
+            assert_eq!(lazy.book.info(index), eager.book.info(index));
+        }
+        assert_eq!(lazy.families, eager.families);
+    }
+
+    #[test]
+    fn a_font_that_only_shares_a_name_and_size_is_read_from_disk() {
+        let source = root().join("fonts/LiberationSans-Regular.ttf");
+        let dir = std::env::temp_dir().join(format!("simple-converter-fonts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut data = std::fs::read(&source).unwrap();
+        data[20] ^= 0xff;
+        let copy = dir.join("LiberationSans-Regular.ttf");
+        std::fs::write(&copy, &data).unwrap();
+        let known = indexed(&source, data.len() as u64).is_some();
+        let changed = indexed(&copy, data.len() as u64).is_some();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(known);
+        assert!(!changed);
     }
 }

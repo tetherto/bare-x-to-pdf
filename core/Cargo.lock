@@ -1956,6 +1956,8 @@ dependencies = [
  "png",
  "pulldown-cmark",
  "quick-xml 0.42.0",
+ "serde",
+ "serde_json",
  "ttf-parser",
  "typst",
  "typst-eval",
