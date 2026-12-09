@@ -358,6 +358,13 @@ pub trait UnicodeScript {
 
 impl UnicodeScript for char {
     fn script(&self) -> Script {
+        if self.is_ascii() {
+            return if self.is_ascii_alphabetic() {
+                Script::Latin
+            } else {
+                Script::Common
+            };
+        }
         get_script(*self).unwrap_or(Script::Unknown)
     }
 
@@ -414,6 +421,13 @@ mod tests {
     use crate::*;
     use std::collections::HashSet;
     use std::convert::TryInto;
+
+    #[test]
+    fn ascii_scripts_match_the_table() {
+        for c in (0u8..128).map(char::from) {
+            assert_eq!(c.script(), get_script(c).unwrap_or(Script::Unknown), "{:?}", c);
+        }
+    }
 
     #[cfg(feature = "bench")]
     use test::bench::Bencher;
