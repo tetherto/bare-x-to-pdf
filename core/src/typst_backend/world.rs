@@ -36,10 +36,14 @@ impl ConverterWorld {
     }
 }
 
+pub fn library() -> &'static LazyHash<Library> {
+    static LIBRARY: OnceLock<LazyHash<Library>> = OnceLock::new();
+    LIBRARY.get_or_init(|| LazyHash::new(Library::builder().build()))
+}
+
 impl World for ConverterWorld {
     fn library(&self) -> &LazyHash<Library> {
-        static LIBRARY: OnceLock<LazyHash<Library>> = OnceLock::new();
-        LIBRARY.get_or_init(|| LazyHash::new(Library::builder().build()))
+        library()
     }
 
     fn book(&self) -> &LazyHash<FontBook> {

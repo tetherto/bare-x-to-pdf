@@ -140,7 +140,12 @@ impl Loaded {
                         Some(Bytes::new(data))
                     })
                     .clone()?;
-                Font::new(data, face.index)
+                let font = Font::new(data, face.index)?;
+                let hashed = font.clone();
+                super::warm::ahead(move || {
+                    let _ = typst::utils::hash128(&hashed);
+                });
+                Some(font)
             })
             .clone()
     }

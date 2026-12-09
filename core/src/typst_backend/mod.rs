@@ -5,6 +5,7 @@ pub mod fonts;
 mod images;
 mod merge;
 mod notes;
+pub(crate) mod warm;
 pub mod world;
 
 use crate::error::Error;
@@ -101,11 +102,13 @@ impl Render {
 
 impl Drop for Render {
     fn drop(&mut self) {
+        warm::settle();
         typst::comemo::evict(0);
     }
 }
 
 fn layout(emitted: emit::Emitted, fonts: FontSet) -> Result<PagedDocument, Error> {
+    warm::settle();
     let mut world = ConverterWorld::new(emitted.source, fonts);
     for (path, data) in emitted.files {
         world.add_file(&path, data)?;
