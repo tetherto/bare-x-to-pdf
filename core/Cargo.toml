@@ -96,3 +96,96 @@ opt-level = 3
 
 [profile.release.package.zune-jpeg]
 opt-level = 3
+
+[profile.release.package.biblatex]
+opt-level = "s"
+
+[profile.release.package.ciborium]
+opt-level = "s"
+
+[profile.release.package.citationberg]
+opt-level = "s"
+
+[profile.release.package.csv]
+opt-level = "s"
+
+[profile.release.package.fancy-regex]
+opt-level = "s"
+
+[profile.release.package.hayagriva]
+opt-level = "s"
+
+[profile.release.package.hayro]
+opt-level = "s"
+
+[profile.release.package.hayro-cmap]
+opt-level = "s"
+
+[profile.release.package.hayro-interpret]
+opt-level = "s"
+
+[profile.release.package.hayro-jbig2]
+opt-level = "s"
+
+[profile.release.package.hayro-jpeg2000]
+opt-level = "s"
+
+[profile.release.package.hayro-postscript]
+opt-level = "s"
+
+[profile.release.package.hayro-svg]
+opt-level = "s"
+
+[profile.release.package.hayro-syntax]
+opt-level = "s"
+
+[profile.release.package.hayro-write]
+opt-level = "s"
+
+[profile.release.package.plist]
+opt-level = "s"
+
+[profile.release.package.regex-automata]
+opt-level = "s"
+
+[profile.release.package.regex-syntax]
+opt-level = "s"
+
+[profile.release.package.serde_yaml]
+opt-level = "s"
+
+[profile.release.package.syntect]
+opt-level = "s"
+
+[profile.release.package.toml_edit]
+opt-level = "s"
+
+[profile.release.package.two-face]
+opt-level = "s"
+
+[profile.release.package.typst-html]
+opt-level = "s"
+
+[profile.release.package.typst-svg]
+opt-level = "s"
+
+[profile.release.package.vello_cpu]
+opt-level = "s"
+
+[profile.release.package.wasmi]
+opt-level = "s"
+
+[profile.release.package.wasmi_collections]
+opt-level = "s"
+
+[profile.release.package.wasmi_core]
+opt-level = "s"
+
+[profile.release.package.wasmi_ir]
+opt-level = "s"
+
+[profile.release.package.wasmparser]
+opt-level = "s"
+
+[profile.release.package.zopfli]
+opt-level = "s"

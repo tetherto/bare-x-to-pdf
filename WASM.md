@@ -253,8 +253,9 @@ Measured 2026-12-09 on darwin-arm64 with Bare 1.37 and `scripts/bench-wasm.js`.
   the crates where conversions spend their time at `opt-level = 3` (the shaper and font
   parsing, Typst's layout, memoization and hashing, text segmentation, and the PDF writer
   with its compressor and font subsetter). Building everything at `opt-level = 3`, as the
-  native addons are, makes warm conversions about 10% faster again but the first one 30%
-  slower (106 ms to 137 ms), and the file 33 MB instead of 26.8 MB.
+  native addons are apart from the crates a conversion never runs, makes warm conversions
+  about 10% faster again but the first one 30% slower (106 ms to 137 ms), and the file 33 MB
+  instead of 26.8 MB.
 - **Small allocations come from a pool.** `core/src/pool.rs` is the global allocator of the
   wasm build: size classes of 16 bytes up to 1 KiB, carved from 64 KiB chunks of
   wasi-libc's `malloc`, which still serves everything larger. A freed block goes back to
