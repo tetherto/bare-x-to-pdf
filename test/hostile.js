@@ -116,6 +116,40 @@ test('detects formats from zip entry names and the flat XML root', (t) => {
   t.is(converter.detect(Buffer.from('PK\x03\x04')), null)
 })
 
+test('detects flat XML behind declarations and comments, and its kind', (t) => {
+  const root = (attributes) => `<office:document ${attributes}>`
+  const spreadsheet = 'office:mimetype="application/vnd.oasis.opendocument.spreadsheet"'
+  const presentation = 'office:mimetype="application/vnd.oasis.opendocument.presentation"'
+  const detect = (text) => converter.detect(Buffer.from(text))
+
+  t.is(detect(`<?xml version="1.0"?>\n<!-- note -->\n<!DOCTYPE x>\n${root(spreadsheet)}`), 'fods')
+  t.is(detect(root(presentation)), 'fodp')
+  t.is(detect(root(`${presentation} ${spreadsheet}`)), 'fods')
+  t.is(detect(root('office:version="1.3"')), 'fodt')
+  t.is(detect('<office:document'), null)
+  t.is(detect('<?xml version="1.0"'), null)
+  t.is(detect('<!-- never closed <office:document>'), null)
+  t.is(detect('<!DOCTYPE never closed'), null)
+  t.is(detect(' '.repeat(70000) + root(spreadsheet)), null)
+})
+
+test('detects compound files from their directory, or else from stream names', (t) => {
+  const corpus = (name) => fs.readFileSync(path.join(__dirname, '..', 'bench', 'corpus', name))
+  const header = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])
+  const name = (text) => Buffer.from(text + '\0', 'utf16le')
+
+  t.is(converter.detect(corpus('lo-bordercolours.doc')), 'doc')
+  t.is(converter.detect(corpus('lo-cellformat.xls')), 'xls')
+
+  const truncated = corpus('lo-cellformat.xls').subarray(0, 600)
+  t.is(converter.detect(truncated), 'doc', 'a directory out of reach falls back to the default')
+
+  t.is(converter.detect(Buffer.concat([header, name('Workbook')])), 'xls')
+  t.is(converter.detect(Buffer.concat([header, name('Book')])), 'xls')
+  t.is(converter.detect(Buffer.concat([header, name('Workbook'), name('WordDocument')])), 'doc')
+  t.is(converter.detect(Buffer.concat([header, Buffer.alloc(600), name('Workbook')])), 'xls')
+})
+
 test('skips font files it cannot read', async (t) => {
   const fonts = path.join(os.tmpdir(), `bare-x-to-pdf-fonts-${Date.now()}`)
   fs.mkdirSync(path.join(fonts, 'directory.ttf'), { recursive: true })
