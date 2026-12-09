@@ -59,6 +59,10 @@ corrosion_import_crate(
   PROFILE release
 )
 
+if(_sys STREQUAL "wasi")
+  corrosion_set_env_vars(simple_converter_core CARGO_PROFILE_RELEASE_OPT_LEVEL=s)
+endif()
+
 # Corrosion 0.6.1 adds the Command Line Tools SDK as a link directory on macOS.
 # The linker searches it before CMAKE_OSX_SYSROOT, so -lSystem resolves against
 # the wrong SDK and fails when the two differ (corrosion-rs/corrosion#686, fixed
