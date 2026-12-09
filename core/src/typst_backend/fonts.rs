@@ -1,7 +1,9 @@
 use crate::error::Error;
 use crate::model::Generic;
-use std::collections::BTreeSet;
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 use typst::foundations::Bytes;
 use typst::text::{Font, FontBook, FontStretch, FontStyle, FontVariant, FontWeight};
 use typst::utils::LazyHash;
@@ -12,9 +14,22 @@ const MONO: &str = "Liberation Mono";
 
 #[derive(Clone)]
 pub struct FontSet {
+    loaded: Arc<Loaded>,
+}
+
+pub struct Loaded {
     pub fonts: Vec<Font>,
     pub book: LazyHash<FontBook>,
-    families: BTreeSet<String>,
+    families: HashMap<String, String>,
+    metrics: Mutex<HashMap<(String, bool, bool), FontMetricsEm>>,
+}
+
+impl std::ops::Deref for FontSet {
+    type Target = Loaded;
+
+    fn deref(&self) -> &Loaded {
+        &self.loaded
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -30,24 +45,61 @@ impl FontMetricsEm {
     }
 }
 
+type Stamp = (PathBuf, u64, Option<SystemTime>);
+
+struct Cached {
+    dir: PathBuf,
+    stamps: Vec<Stamp>,
+    set: FontSet,
+}
+
+static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
+
+fn stamps(dir: &Path) -> Result<Vec<Stamp>, Error> {
+    let mut stamps: Vec<Stamp> = std::fs::read_dir(dir)
+        .map_err(|e| Error::new(format!("fonts directory {}: {e}", dir.display())))?
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            matches!(
+                entry.path().extension().and_then(|e| e.to_str()).map(str::to_lowercase).as_deref(),
+                Some("ttf") | Some("otf") | Some("ttc") | Some("otc")
+            )
+        })
+        .map(|entry| {
+            let path = entry.path();
+            let metadata = entry.metadata().or_else(|_| std::fs::metadata(&path)).ok();
+            let size = metadata.as_ref().map_or(0, |m| m.len());
+            let modified = metadata.and_then(|m| m.modified().ok());
+            (path, size, modified)
+        })
+        .collect();
+    stamps.sort();
+    Ok(stamps)
+}
+
 impl FontSet {
     pub fn load(dir: &Path) -> Result<FontSet, Error> {
-        let mut paths: Vec<_> = std::fs::read_dir(dir)
-            .map_err(|e| Error::new(format!("fonts directory {}: {e}", dir.display())))?
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| {
-                matches!(
-                    path.extension().and_then(|e| e.to_str()).map(str::to_lowercase).as_deref(),
-                    Some("ttf") | Some("otf") | Some("ttc") | Some("otc")
-                )
-            })
-            .collect();
-        paths.sort();
+        let stamps = stamps(dir)?;
+        let mut cache = CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(cached) = cache.as_ref() {
+            if cached.dir == dir && cached.stamps == stamps {
+                return Ok(cached.set.clone());
+            }
+        }
+        *cache = None;
+        let set = FontSet::read(dir, &stamps)?;
+        *cache = Some(Cached {
+            dir: dir.to_path_buf(),
+            stamps,
+            set: set.clone(),
+        });
+        Ok(set)
+    }
 
+    fn read(dir: &Path, stamps: &[Stamp]) -> Result<FontSet, Error> {
         let mut fonts = Vec::new();
-        for path in paths {
-            let Ok(data) = std::fs::read(&path) else { continue };
+        for (path, _, _) in stamps {
+            let Ok(data) = std::fs::read(path) else { continue };
             fonts.extend(Font::iter(Bytes::new(data)));
         }
         if fonts.is_empty() {
@@ -55,26 +107,30 @@ impl FontSet {
         }
 
         let book = FontBook::from_fonts(&fonts);
-        let families = fonts
-            .iter()
-            .map(|f| f.info().family.to_lowercase())
-            .collect();
+        let mut families = HashMap::new();
+        for font in &fonts {
+            let family = &font.info().family;
+            families.entry(family.to_lowercase()).or_insert_with(|| family.to_string());
+        }
 
         Ok(FontSet {
-            fonts,
-            book: LazyHash::new(book),
-            families,
+            loaded: Arc::new(Loaded {
+                fonts,
+                book: LazyHash::new(book),
+                families,
+                metrics: Mutex::new(HashMap::new()),
+            }),
         })
     }
 
     pub fn has_family(&self, name: &str) -> bool {
-        self.families.contains(&name.to_lowercase())
+        self.families.contains_key(&name.to_lowercase())
     }
 
     pub fn resolve(&self, requested: &str, generic: Option<Generic>) -> String {
         let lower = requested.trim().to_lowercase();
-        if let Some(font) = self.fonts.iter().find(|f| f.info().family.to_lowercase() == lower) {
-            return font.info().family.to_string();
+        if let Some(family) = self.families.get(&lower) {
+            return family.clone();
         }
 
         let alias = match lower.as_str() {
@@ -119,6 +175,17 @@ impl FontSet {
     }
 
     pub fn metrics(&self, family: &str, bold: bool, italic: bool) -> FontMetricsEm {
+        let key = (family.to_lowercase(), bold, italic);
+        let mut known = self.metrics.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(metrics) = known.get(&key) {
+            return *metrics;
+        }
+        let metrics = self.measure(&key.0, bold, italic);
+        known.insert(key, metrics);
+        metrics
+    }
+
+    fn measure(&self, key: &str, bold: bool, italic: bool) -> FontMetricsEm {
         let fallback = FontMetricsEm {
             ascender: 0.9,
             descender: 0.22,
@@ -129,11 +196,10 @@ impl FontSet {
             weight: if bold { FontWeight::BOLD } else { FontWeight::REGULAR },
             stretch: FontStretch::NORMAL,
         };
-        let key = family.to_lowercase();
         let index = self
             .book
-            .select(&key, variant)
-            .or_else(|| self.book.select_family(&key).next());
+            .select(key, variant)
+            .or_else(|| self.book.select_family(key).next());
 
         let Some(font) = index.and_then(|i| self.fonts.get(i)) else {
             return fallback;
