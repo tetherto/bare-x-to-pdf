@@ -1,0 +1,31 @@
+[package]
+edition = "2018"
+name = "unicode-script"
+version = "0.5.9"
+authors = ["Manish Goregaokar <manishsmail@gmail.com>"]
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = """
+This crate exposes the Unicode `Script` and `Script_Extension` properties from [UAX #24](http://www.unicode.org/reports/tr24/)
+"""
+homepage = "https://github.com/unicode-rs/unicode-script"
+documentation = "https://docs.rs/unicode-script"
+keywords = [
+    "text",
+    "unicode",
+    "script",
+    "language",
+]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/unicode-rs/unicode-script"
+
+[features]
+bench = []
+
+[lib]
+name = "unicode_script"
+path = "src/lib.rs"
