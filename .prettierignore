@@ -7,3 +7,4 @@ npm/*/prebuilds
 coverage
 test/fixtures/hostile
 build-wasm
+core/vendor
