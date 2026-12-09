@@ -24,6 +24,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [patch.crates-io]
+krilla = { path = "vendor/krilla" }
 rustybuzz = { path = "vendor/rustybuzz" }
 unicode-script = { path = "vendor/unicode-script" }
 
