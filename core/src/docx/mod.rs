@@ -343,18 +343,17 @@ struct Reader<'a> {
 
 impl Reader<'_> {
     fn blocks_of(&self, el: &Element) -> Vec<Block> {
-        let holder = Element {
-            name: String::from("#holder"),
-            attrs: Vec::new(),
-            children: vec![crate::xml::Node::Element(el.clone())],
-        };
-        self.blocks(&holder)
+        self.blocks_in(std::iter::once(el))
     }
 
     fn blocks(&self, parent: &Element) -> Vec<Block> {
+        self.blocks_in(parent.elements())
+    }
+
+    fn blocks_in<'e>(&self, elements: impl Iterator<Item = &'e Element>) -> Vec<Block> {
         let mut blocks = Vec::new();
         let mut joined: Option<Paragraph> = None;
-        for el in parent.elements() {
+        for el in elements {
             match el.name.as_str() {
                 "p" => {
                     let mut paragraph = self.paragraph(el);

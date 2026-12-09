@@ -18,10 +18,20 @@ pub enum Node {
 
 impl Element {
     pub fn attr(&self, name: &str) -> Option<&str> {
+        let local = !name.contains(':');
         self.attrs
             .iter()
-            .find(|(k, _)| k == name)
+            .find(|(key, _)| key == name || (local && has_local_name(key, name)))
             .map(|(_, v)| v.as_str())
+    }
+
+    pub fn attributes(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.attrs.iter().enumerate().flat_map(|(index, (key, value))| {
+            let name = local_name(key);
+            let qualified = (name.len() != key.len()).then_some((key.as_str(), value.as_str()));
+            let first = !self.attrs[..index].iter().any(|(earlier, _)| local_name(earlier) == name);
+            qualified.into_iter().chain(first.then_some((name, value.as_str())))
+        })
     }
 
     pub fn elements(&self) -> impl Iterator<Item = &Element> {
@@ -139,7 +149,6 @@ fn element(start: &quick_xml::events::BytesStart<'_>) -> Result<Element, Error> 
     for attr in start.attributes() {
         let attr = attr.map_err(|e| Error::new(format!("xml attribute: {e}")))?;
         let qualified: &str = attr.key.as_ref();
-        let key = local(qualified);
         let normalized = attr
             .normalized_value(quick_xml::XmlVersion::Implicit1_0)
             .map_err(|e| Error::new(format!("xml attribute: {e}")))?;
@@ -147,12 +156,7 @@ fn element(start: &quick_xml::events::BytesStart<'_>) -> Result<Element, Error> 
             Ok(v) => v.into_owned(),
             Err(_) => normalized.into_owned(),
         };
-        if qualified.contains(':') {
-            attrs.push((qualified.to_string(), value.clone()));
-        }
-        if !attrs.iter().any(|(k, _)| *k == key) {
-            attrs.push((key, value));
-        }
+        attrs.push((qualified.to_string(), value));
     }
     Ok(Element {
         name,
@@ -162,11 +166,15 @@ fn element(start: &quick_xml::events::BytesStart<'_>) -> Result<Element, Error> 
 }
 
 fn local(qualified: &str) -> String {
-    qualified
-        .rsplit(':')
-        .next()
-        .unwrap_or(qualified)
-        .to_owned()
+    local_name(qualified).to_owned()
+}
+
+fn local_name(qualified: &str) -> &str {
+    qualified.rsplit(':').next().unwrap_or(qualified)
+}
+
+fn has_local_name(key: &str, name: &str) -> bool {
+    key.len() > name.len() && key.as_bytes()[key.len() - name.len() - 1] == b':' && key.ends_with(name)
 }
 
 fn push_child(stack: &mut [Element], node: Node) {
@@ -185,5 +193,31 @@ fn push_text(stack: &mut [Element], value: &str) {
         } else {
             parent.children.push(Node::Text(value.to_owned()));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attributes_are_found_by_qualified_and_local_name() {
+        let root = parse(br#"<r xmlns:a="A" xmlns:b="B"><e a:x="1" b:x="2" x="3" y="4" a:b:z="5"/></r>"#).unwrap();
+        let e = root.child("e").unwrap();
+        assert_eq!(e.attr("a:x"), Some("1"));
+        assert_eq!(e.attr("b:x"), Some("2"));
+        assert_eq!(e.attr("x"), Some("1"));
+        assert_eq!(e.attr("y"), Some("4"));
+        assert_eq!(e.attr("z"), Some("5"));
+        assert_eq!(e.attr("b:z"), None);
+        assert_eq!(e.attr("a:b:z"), Some("5"));
+        assert_eq!(e.attr("missing"), None);
+    }
+
+    #[test]
+    fn attributes_lists_each_qualified_name_and_the_first_of_each_local_name() {
+        let root = parse(br#"<e a:x="1" b:x="2" y="4" c:y="5"/>"#).unwrap();
+        let listed: Vec<(&str, &str)> = root.attributes().collect();
+        assert_eq!(listed, [("a:x", "1"), ("x", "1"), ("b:x", "2"), ("y", "4"), ("c:y", "5")]);
     }
 }

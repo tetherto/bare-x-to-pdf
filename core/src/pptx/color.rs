@@ -80,8 +80,8 @@ pub fn default_clr_map() -> HashMap<String, String> {
 
 pub fn parse_clr_map(el: &Element) -> HashMap<String, String> {
     let mut map = default_clr_map();
-    for (key, value) in &el.attrs {
-        map.insert(key.clone(), value.clone());
+    for (key, value) in el.attributes() {
+        map.insert(key.to_string(), value.to_string());
     }
     map
 }
