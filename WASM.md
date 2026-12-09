@@ -240,6 +240,27 @@ JavaScriptCore backend. The question for the Bare team has two parts:
 If the answer is no, this path is desktop and Android only. If there is a wasm
 interpreter, expect it to be much slower than the 1.85× measured here.
 
+## Speed and cold start
+
+Measured 2026-12-09 on darwin-arm64 with Bare 1.37 and `scripts/bench-wasm.js`.
+
+- **A first conversion is mostly compilation.** V8 compiles each wasm function the first
+  time it runs. A small DOCX takes about 110 ms in a fresh instance and 10 ms after that;
+  the second conversion is already at full speed. What sets that first time is how much
+  code a conversion touches, not how much work it does.
+- **So the wasm build is optimized for size, not speed.** `cmake/rust.cmake` sets
+  `CARGO_PROFILE_RELEASE_OPT_LEVEL=s` for the `wasi` platform, and `core/Cargo.toml` keeps
+  six crates where layout spends its time at `opt-level = 3` (the shaper, font parsing,
+  Typst's layout, memoization and hashing). Building everything at `opt-level = 3`, as the
+  native addons are, makes warm conversions about 10% faster again but the first one 30%
+  slower (106 ms to 137 ms), and the file 33 MB instead of 26.5 MB.
+- **Small allocations come from a pool.** `core/src/pool.rs` is the global allocator of the
+  wasm build: size classes of 16 bytes up to 1 KiB, carved from 64 KiB chunks of
+  wasi-libc's `malloc`, which still serves everything larger. A freed block goes back to
+  its class and is reused by later conversions, but never returns to `malloc`, so memory
+  that small objects reached at their peak stays reserved for small objects. Linear memory
+  does not shrink in any case.
+
 ## Reproducing
 
 ```sh

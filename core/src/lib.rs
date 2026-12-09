@@ -6,6 +6,8 @@ pub mod markdown;
 pub mod model;
 pub mod odf_chart;
 pub mod odt;
+#[cfg(all(target_family = "wasm", not(target_feature = "atomics")))]
+mod pool;
 pub mod pptx;
 pub mod typst_backend;
 pub mod xlsx;
@@ -19,6 +21,10 @@ use std::os::raw::c_char;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use typst_backend::Render;
+
+#[cfg(all(target_family = "wasm", not(target_feature = "atomics")))]
+#[global_allocator]
+static ALLOCATOR: pool::Pool = pool::Pool::new();
 
 pub struct Options<'a> {
     pub fonts_dir: &'a Path,
