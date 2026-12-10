@@ -76,6 +76,7 @@
     "bare-abort-controller": "^1.1.3",
     "bare-crypto": "^1.15.4",
     "bare-fs": "^4.0.0",
+    "bare-hrtime": "^2.1.2",
     "bare-path": "^3.0.0",
     "bare-subprocess": "^6.2.0",
     "bare-wasi": "^0.1.1",
