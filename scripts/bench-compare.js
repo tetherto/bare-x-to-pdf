@@ -1,12 +1,11 @@
 const fs = require('bare-fs')
 const path = require('bare-path')
-
-const STAGES = ['create', 'read', 'emit', 'layout', 'export']
+const { STAGES, LABELS, NOTE } = require('./bench/stages')
 
 const METRICS = [
   ['convertSync', (entry) => entry.convertSync.median],
   ['convert', (entry) => entry.convert.median],
-  ...STAGES.map((stage) => [stage, (entry) => entry.stages[stage]]),
+  ...STAGES.map((stage) => [LABELS[stage], (entry) => entry.stages[stage]]),
   ['detect', (entry) => entry.detectUs / 1000]
 ]
 
@@ -206,6 +205,8 @@ function markdown() {
     '#### Faster by, per format',
     '',
     ...table(['Format', ...METRICS.map(([metric]) => metric)], perFormat),
+    NOTE,
+    '',
     '#### First conversion in a fresh process, ms',
     '',
     ...table(coldHead, cold),
@@ -229,6 +230,7 @@ function text() {
     lines.push(`${plain(row).join('\t')}${flag}`)
   }
   lines.push(`\n${base.host}: ${verdict}`)
+  lines.push(NOTE)
   return lines.join('\n')
 }
 

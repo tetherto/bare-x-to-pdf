@@ -213,6 +213,10 @@ The fidelity benchmark in `bench/` has its own dependencies: `cd bench && npm in
 a conversion and a cold start for every file of the corpus, and `scripts/bench-wasm.js` does
 the same for the WebAssembly addon in `prebuilds/wasi-wasm32`.
 `bare scripts/bench-compare.js before.json after.json` prints the change between two runs.
+The step timings follow the steps of a conversion job, which are not quite the stages their
+names suggest: the read step also loads the fonts, so it is reported as `read + fonts`, and a
+document laid out in chunks exports each chunk inside `layout`, leaving only the merge in
+`export`.
 With `--lib <directory>` both scripts time another copy of the package, such as a published
 version installed elsewhere, on the same inputs. The Benchmark workflow uses that to compare
 a branch with the latest release on Linux, macOS, Windows and WebAssembly: run it by hand from

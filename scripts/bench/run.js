@@ -2,6 +2,7 @@ const fs = require('bare-fs')
 const path = require('bare-path')
 const hrtime = require('bare-hrtime')
 const { spawnSync } = require('bare-subprocess')
+const { STAGES, LABELS, NOTE } = require('./stages')
 
 const root = path.join(__dirname, '..', '..')
 const flags = parseFlags(Bare.argv.slice(2))
@@ -22,8 +23,6 @@ const COLD_FILES = [
   'bench/corpus/sdk-sample.pptx',
   'bench/corpus/markdown-features.md'
 ]
-
-const STAGES = ['create', 'read', 'emit', 'layout', 'export']
 
 function parseFlags(argv) {
   const out = {}
@@ -233,9 +232,11 @@ function report(result) {
     row.detectUs += entry.detectUs
     for (const stage of STAGES) row.stages[stage] = (row.stages[stage] || 0) + entry.stages[stage]
   }
+  const names = STAGES.map((stage) => LABELS[stage])
   console.log(`host ${result.host}, bare ${result.bare}, ${result.files.length} files`)
   console.log('medians in ms, summed per format')
-  console.log(['format', 'files', 'convertSync', 'convert', ...STAGES, 'detect µs'].join('\t'))
+  console.log(NOTE)
+  console.log(['format', 'files', 'convertSync', 'convert', ...names, 'detect µs'].join('\t'))
   for (const [format, row] of Object.entries(formats).sort()) {
     const cells = [
       format,
@@ -248,7 +249,7 @@ function report(result) {
     console.log(cells.join('\t'))
   }
   console.log('cold start in a fresh process, ms')
-  console.log(['file', 'load', 'first conversion', ...STAGES, 'whole process'].join('\t'))
+  console.log(['file', 'load', 'first conversion', ...names, 'whole process'].join('\t'))
   for (const entry of result.cold) {
     const cells = [
       entry.file,
