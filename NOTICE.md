@@ -25,5 +25,7 @@ lookups (`src/hb/glyph_cache.rs`, used by `src/hb/face.rs` and
 answers for ASCII characters without searching the script table.
 
 `core/vendor/krilla` is [krilla](https://github.com/LaurenzV/krilla) 0.8.2, under the MIT or
-Apache-2.0 license, with changes to how glyph runs are written (`src/content.rs`,
-`src/text/`).
+Apache-2.0 license in `core/vendor/krilla/LICENSE_MIT` and `core/vendor/krilla/LICENSE_APACHE`,
+with its own acknowledgements in `core/vendor/krilla/NOTICE.md`. It has changes to how glyph
+runs are written (`src/content.rs`, `src/text/`) and to how streams are compressed
+(`src/stream.rs`).
