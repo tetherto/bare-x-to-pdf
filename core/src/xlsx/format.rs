@@ -239,7 +239,7 @@ fn format_fraction(value: f64, section: &str) -> Option<String> {
     let (num, den) = if let Ok(fixed) = denominator_spec.parse::<u64>() {
         ((fractional * fixed as f64).round() as u64, fixed)
     } else {
-        let max_den = 10u64.pow(denominator_spec.len() as u32) - 1;
+        let max_den = 10u64.pow(denominator_spec.len().min(15) as u32) - 1;
         best_fraction(fractional, max_den)
     };
     let (mut whole, mut num) = (whole as u64, num);
@@ -265,17 +265,27 @@ fn format_fraction(value: f64, section: &str) -> Option<String> {
 }
 
 fn best_fraction(value: f64, max_den: u64) -> (u64, u64) {
-    let mut best = (0u64, 1u64);
-    let mut best_err = f64::INFINITY;
-    for den in 1..=max_den {
-        let num = (value * den as f64).round();
-        let err = (value - num / den as f64).abs();
-        if err < best_err - 1e-12 {
-            best = (num as u64, den);
-            best_err = err;
+    let (mut prev_num, mut prev_den) = (0, 1);
+    let (mut num, mut den) = (1, 0);
+    let mut x = value;
+    let error = |(num, den): (u64, u64)| (value - num as f64 / den as f64).abs();
+    loop {
+        let floor = x.floor();
+        let coefficient = floor as u64;
+        let limit = (max_den - prev_den).checked_div(den).unwrap_or(u64::MAX)
+            .min((u64::MAX - prev_num).checked_div(num).unwrap_or(u64::MAX));
+        let step = coefficient.min(limit);
+        let next = (step * num + prev_num, step * den + prev_den);
+        if coefficient > limit {
+            return if error(next) < error((num, den)) - 1e-12 { next } else { (num, den) };
         }
+        (prev_num, prev_den) = (num, den);
+        (num, den) = next;
+        if !(x > floor) {
+            return (num, den);
+        }
+        x = 1.0 / (x - floor);
     }
-    best
 }
 
 fn format_numeric(value: f64, section: &str) -> String {
@@ -554,4 +564,46 @@ fn format_date(value: f64, section: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn brute_force(value: f64, max_den: u64) -> (u64, u64) {
+        let mut best = (0u64, 1u64);
+        let mut best_err = f64::INFINITY;
+        for den in 1..=max_den {
+            let num = (value * den as f64).round();
+            let err = (value - num / den as f64).abs();
+            if err < best_err - 1e-12 {
+                best = (num as u64, den);
+                best_err = err;
+            }
+        }
+        best
+    }
+
+    #[test]
+    fn best_fraction_matches_a_brute_force_search() {
+        for max_den in [9, 99, 999] {
+            for i in 0..2000 {
+                let value = i as f64 / 1999.0 * 3.0 + 0.000123;
+                assert_eq!(best_fraction(value, max_den), brute_force(value, max_den), "{value} up to {max_den}");
+            }
+        }
+    }
+
+    #[test]
+    fn long_fraction_denominators_format_as_fractions() {
+        assert_eq!(format_number(0.75, &format!("# ?/{}", "?".repeat(18))).text, "3/4");
+        assert_eq!(format_number(1.5, &format!("# ?/{}", "?".repeat(40))).text, "1 1/2");
+    }
+
+    #[test]
+    fn large_fraction_numerators_do_not_overflow() {
+        let value = 100000000.123456789;
+        let (num, den) = best_fraction(value, 999999999999999);
+        assert!((value - num as f64 / den as f64).abs() < 1e-7);
+    }
 }

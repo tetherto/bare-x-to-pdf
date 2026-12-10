@@ -57,6 +57,11 @@ fn deeply_nested_formulas_do_not_overflow_the_stack() {
 }
 
 #[test]
+fn huge_fraction_denominators_do_not_hang() {
+    assert!(convert("fraction-denominator-large.xlsx", "xlsx").is_ok());
+}
+
+#[test]
 fn huge_declared_values_are_clamped() {
     for (name, from) in [
         ("gridspan-huge.docx", "docx"),
