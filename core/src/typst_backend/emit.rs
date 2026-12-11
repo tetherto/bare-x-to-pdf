@@ -1,6 +1,7 @@
 use super::fonts::FontSet;
 use crate::model::*;
 use std::cell::{Cell, RefCell};
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -8,11 +9,13 @@ const DEFAULT_FONT: &str = "Calibri";
 const DEFAULT_SIZE: f64 = 11.0;
 const DEFAULT_CELL_MARGIN_X: f64 = 5.4;
 const TEXT_SHIFT: f64 = 0.1;
+const SHARED_ARGS_MIN: usize = 16;
 
 pub const CUT_LABEL: &str = "sc-cut";
 
 pub struct Emitted {
     pub source: String,
+    pub unshared_len: usize,
     pub files: Vec<(String, Vec<u8>)>,
     pub block_sizes: Vec<Vec<usize>>,
     pub uses_total_pages: bool,
@@ -59,15 +62,24 @@ fn run(doc: &Document, fonts: &FontSet, parts: &[(usize, std::ops::Range<usize>)
         uses_total_pages: Cell::new(false),
         drop_leading_gap: Cell::new(chunk.is_some_and(|c| c.resumed)),
         multi_column: false,
+        shared: RefCell::new(HashMap::new()),
+        definitions: RefCell::new(String::new()),
+        saved: Cell::new(0),
+        text_styles: RefCell::new(HashMap::new()),
+        paragraph_shapes: RefCell::new(HashMap::new()),
     };
     emitter.preamble();
+    let preamble_len = emitter.out.len();
     for (position, (index, range)) in parts.iter().enumerate() {
         if let Some(section) = doc.sections.get(*index) {
             emitter.section(*index, section, range, position == 0);
         }
     }
+    let unshared_len = emitter.out.len() + emitter.saved.get();
+    emitter.out.insert_str(preamble_len, &emitter.definitions.borrow());
     Emitted {
         source: emitter.out,
+        unshared_len,
         files: emitter.files.into_inner(),
         block_sizes: emitter.block_sizes.into_inner(),
         uses_total_pages: emitter.uses_total_pages.get(),
@@ -87,16 +99,61 @@ struct Emitter<'a> {
     uses_total_pages: Cell<bool>,
     drop_leading_gap: Cell<bool>,
     multi_column: bool,
+    shared: RefCell<HashMap<String, usize>>,
+    definitions: RefCell<String>,
+    saved: Cell<usize>,
+    text_styles: RefCell<HashMap<String, HashMap<[u64; 5], (String, usize)>>>,
+    paragraph_shapes: RefCell<HashMap<[u64; 4], (String, usize)>>,
 }
 
 struct CellOut {
     colspan: usize,
     rowspan: usize,
-    args: Vec<String>,
+    format: String,
     body: String,
 }
 
+type SideKey = (u8, u64, (u8, u8, u8), LineStyle);
+type CellKey = (Option<(u8, u8, u8)>, [SideKey; 4], [u64; 4], Option<Align>, VAlign);
+
+fn side_key(side: BorderSide) -> SideKey {
+    match side {
+        BorderSide::Unset => (0, 0, (0, 0, 0), LineStyle::Solid),
+        BorderSide::None => (1, 0, (0, 0, 0), LineStyle::Solid),
+        BorderSide::Line { width, color, style } => (2, width.to_bits(), (color.0, color.1, color.2), style),
+    }
+}
+
 impl Emitter<'_> {
+    fn spread(&self, args: String) -> String {
+        if args.len() < SHARED_ARGS_MIN {
+            return args;
+        }
+        let mut shared = self.shared.borrow_mut();
+        let next = shared.len();
+        let length = args.len();
+        let index = match shared.entry(args) {
+            Entry::Occupied(known) => *known.get(),
+            Entry::Vacant(new) => {
+                let _ = writeln!(self.definitions.borrow_mut(), "#let xv{next} = arguments({})", new.key());
+                *new.insert(next)
+            }
+        };
+        let reference = format!("..xv{index}");
+        self.saved.set(self.saved.get() + length - reference.len());
+        reference
+    }
+
+    fn spread_once(&self, known: Option<(String, usize)>, build: impl FnOnce() -> String) -> (String, usize) {
+        if let Some((reference, saved)) = known {
+            self.saved.set(self.saved.get() + saved);
+            return (reference, saved);
+        }
+        let before = self.saved.get();
+        let reference = self.spread(build());
+        (reference, self.saved.get() - before)
+    }
+
     fn preamble(&mut self) {
         let default = self.doc.first_paragraph().map(|p| p.mark.clone()).unwrap_or_default();
         let family = self.family(&default);
@@ -270,7 +327,7 @@ impl Emitter<'_> {
         for (index, block) in blocks.iter().enumerate() {
             let emit = top.is_none_or(|(_, range)| range.contains(&index));
             let leading = emit && top.is_some() && self.drop_leading_gap.replace(false);
-            let start = out.len();
+            let start = out.len() + self.saved.get();
             let first_in_group = match block {
                 Block::Paragraph(_) => keys[index].is_none() || index == 0 || keys[index - 1] != keys[index],
                 _ => true,
@@ -333,7 +390,7 @@ impl Emitter<'_> {
             }
             if top.is_some() && self.chunk.is_none() {
                 if let Some(sizes) = self.block_sizes.borrow_mut().last_mut() {
-                    sizes.push(out.len() - start);
+                    sizes.push(out.len() + self.saved.get() - start);
                 }
             }
         }
@@ -544,14 +601,19 @@ impl Emitter<'_> {
         }
 
         let body: String = items.concat();
-        let mut expr = format!(
-            "par(leading: {}, justify: {}, first-line-indent: (amount: {}, all: true), hanging-indent: {})[{}]",
-            pt(leading),
-            align == Align::Justify,
-            pt(first),
-            pt(hanging),
-            body
-        );
+        let key = [f64::to_bits(leading), f64::to_bits(first), f64::to_bits(hanging), u64::from(align == Align::Justify)];
+        let known = self.paragraph_shapes.borrow().get(&key).cloned();
+        let shape = self.spread_once(known, || {
+            format!(
+                "leading: {}, justify: {}, first-line-indent: (amount: {}, all: true), hanging-indent: {}",
+                pt(leading),
+                align == Align::Justify,
+                pt(first),
+                pt(hanging)
+            )
+        });
+        let mut expr = format!("par({})[{}]", shape.0, body);
+        self.paragraph_shapes.borrow_mut().entry(key).or_insert(shape);
 
         let right_indent = right;
         let mut pad_left = left - hanging + wrap_left;
@@ -789,29 +851,41 @@ impl Emitter<'_> {
     }
 
     fn text_with_edges(&self, content: &str, props: &RunProps, family: &str, size: f64, top: f64, bottom: f64) -> String {
-        let mut args = vec![
-            format!("font: {}", typst_str(family)),
-            format!("size: {}", pt(size)),
-            format!("top-edge: {}", pt(top)),
-            format!("bottom-edge: -{}", pt(bottom)),
-        ];
-        if let Some(spacing) = props.letter_spacing.filter(|s| s.abs() > 0.001) {
-            args.push(format!("tracking: {}", pt(spacing)));
+        let spacing = props.letter_spacing.filter(|s| s.abs() > 0.001);
+        let flags = u64::from(props.kerning == Some(true))
+            | u64::from(props.bold == Some(true)) << 1
+            | u64::from(props.italic == Some(true)) << 2
+            | props.color.map_or(0, |c| 1 << 3 | u64::from(c.0) << 8 | u64::from(c.1) << 16 | u64::from(c.2) << 24);
+        let key = [size.to_bits(), top.to_bits(), bottom.to_bits(), spacing.map_or(u64::MAX, f64::to_bits), flags];
+        let known = self.text_styles.borrow().get(family).and_then(|styles| styles.get(&key)).cloned();
+        let style = self.spread_once(known, || {
+            let mut args = vec![
+                format!("font: {}", typst_str(family)),
+                format!("size: {}", pt(size)),
+                format!("top-edge: {}", pt(top)),
+                format!("bottom-edge: -{}", pt(bottom)),
+            ];
+            if let Some(spacing) = spacing {
+                args.push(format!("tracking: {}", pt(spacing)));
+            }
+            if props.kerning == Some(true) {
+                args.push("kerning: true".into());
+            }
+            if props.bold == Some(true) {
+                args.push("weight: \"bold\"".into());
+            }
+            if props.italic == Some(true) {
+                args.push("style: \"italic\"".into());
+            }
+            if let Some(color) = props.color {
+                args.push(format!("fill: rgb({})", typst_str(&color.hex())));
+            }
+            args.join(", ")
+        });
+        let mut expr = format!("text({}, {})", style.0, content);
+        if !self.text_styles.borrow().get(family).is_some_and(|styles| styles.contains_key(&key)) {
+            self.text_styles.borrow_mut().entry(family.to_string()).or_default().insert(key, style);
         }
-        if props.kerning == Some(true) {
-            args.push("kerning: true".into());
-        }
-        if props.bold == Some(true) {
-            args.push("weight: \"bold\"".into());
-        }
-        if props.italic == Some(true) {
-            args.push("style: \"italic\"".into());
-        }
-        if let Some(color) = props.color {
-            args.push(format!("fill: rgb({})", typst_str(&color.hex())));
-        }
-
-        let mut expr = format!("text({}, {})", args.join(", "), content);
         if let Some((side @ BorderSide::Line { width, .. }, space)) = props.border {
             expr = format!("box(stroke: {}, inset: {}, {expr})", stroke(side), pt(space + width));
         }
@@ -1378,6 +1452,7 @@ impl Emitter<'_> {
         defaults.merge(&table.cell_margins);
 
         let mut cells: Vec<CellOut> = Vec::new();
+        let mut formats: HashMap<CellKey, (String, usize)> = HashMap::new();
         let mut open: HashMap<usize, usize> = HashMap::new();
         let last_row = table.rows.len() - 1;
 
@@ -1459,24 +1534,14 @@ impl Emitter<'_> {
                     _ => 0.0,
                 };
 
-                let mut args = Vec::new();
-                if let Some(fill) = cell.shading {
-                    args.push(format!("fill: rgb({})", typst_str(&fill.hex())));
-                }
-                args.push(format!(
-                    "stroke: (top: {}, bottom: {}, left: {}, right: {})",
-                    stroke(borders[0].1),
-                    stroke(borders[1].1),
-                    stroke(borders[2].1),
-                    stroke(borders[3].1)
-                ));
-                args.push(format!(
-                    "inset: (top: {}, bottom: {}, left: {}, right: {})",
-                    pt(top + border_top),
-                    pt(bottom),
-                    pt(margins.left.unwrap_or(0.0)),
-                    pt(margins.right.unwrap_or(0.0))
-                ));
+                let insets = [top + border_top, bottom, margins.left.unwrap_or(0.0), margins.right.unwrap_or(0.0)];
+                let key: CellKey = (
+                    cell.shading.map(|fill| (fill.0, fill.1, fill.2)),
+                    [side_key(borders[0].1), side_key(borders[1].1), side_key(borders[2].1), side_key(borders[3].1)],
+                    insets.map(f64::to_bits),
+                    cell.halign,
+                    cell.valign,
+                );
                 if borders.iter().any(|(_, side)| is_double(side)) {
                     body = format!(
                         "#dbl({}, {}, {}, {}, {}, {}, {}, {})[{body}]",
@@ -1490,22 +1555,52 @@ impl Emitter<'_> {
                         pt(margins.right.unwrap_or(0.0))
                     );
                 }
-                let h = match cell.halign {
-                    Some(Align::Center) => "center",
-                    Some(Align::Right) => "right",
-                    _ => "left",
+                let format = match formats.get(&key) {
+                    Some((format, saved)) => {
+                        self.saved.set(self.saved.get() + saved);
+                        format.clone()
+                    }
+                    None => {
+                        let mut args = Vec::new();
+                        if let Some(fill) = cell.shading {
+                            args.push(format!("fill: rgb({})", typst_str(&fill.hex())));
+                        }
+                        args.push(format!(
+                            "stroke: (top: {}, bottom: {}, left: {}, right: {})",
+                            stroke(borders[0].1),
+                            stroke(borders[1].1),
+                            stroke(borders[2].1),
+                            stroke(borders[3].1)
+                        ));
+                        args.push(format!(
+                            "inset: (top: {}, bottom: {}, left: {}, right: {})",
+                            pt(insets[0]),
+                            pt(insets[1]),
+                            pt(insets[2]),
+                            pt(insets[3])
+                        ));
+                        let h = match cell.halign {
+                            Some(Align::Center) => "center",
+                            Some(Align::Right) => "right",
+                            _ => "left",
+                        };
+                        match cell.valign {
+                            VAlign::Center => args.push(format!("align: {h} + horizon")),
+                            VAlign::Bottom => args.push(format!("align: {h} + bottom")),
+                            VAlign::Top if h != "left" => args.push(format!("align: {h} + top")),
+                            VAlign::Top => {}
+                        }
+                        let before = self.saved.get();
+                        let format = self.spread(args.join(", "));
+                        formats.insert(key, (format.clone(), self.saved.get() - before));
+                        format
+                    }
                 };
-                match cell.valign {
-                    VAlign::Center => args.push(format!("align: {h} + horizon")),
-                    VAlign::Bottom => args.push(format!("align: {h} + bottom")),
-                    VAlign::Top if h != "left" => args.push(format!("align: {h} + top")),
-                    VAlign::Top => {}
-                }
 
                 cells.push(CellOut {
                     colspan: crate::limits::span(cell.span),
                     rowspan: 1,
-                    args,
+                    format,
                     body,
                 });
                 column += crate::limits::span(cell.span);
@@ -1541,7 +1636,7 @@ impl Emitter<'_> {
                 if c.rowspan > 1 {
                     args.push(format!("rowspan: {}", c.rowspan));
                 }
-                args.extend(c.args.iter().cloned());
+                args.push(c.format.clone());
                 format!("table.cell({})[{}]", args.join(", "), c.body)
             })
             .collect();
@@ -1691,11 +1786,24 @@ fn tuple(items: &[String]) -> String {
 }
 
 pub fn pt(value: f64) -> String {
-    let rounded = (crate::limits::finite(value) * 1000.0).round() / 1000.0;
-    if rounded == 0.0 {
-        return "0pt".to_string();
+    let thousandths = (crate::limits::finite(value) * 1000.0).round() as i64;
+    let mut out = String::with_capacity(12);
+    if thousandths < 0 {
+        out.push('-');
     }
-    format!("{rounded}pt")
+    let whole = thousandths.unsigned_abs() / 1000;
+    let mut fraction = thousandths.unsigned_abs() % 1000;
+    let _ = write!(out, "{whole}");
+    if fraction != 0 {
+        let mut digits = 3;
+        while fraction % 10 == 0 {
+            fraction /= 10;
+            digits -= 1;
+        }
+        let _ = write!(out, ".{fraction:0digits$}");
+    }
+    out.push_str("pt");
+    out
 }
 
 fn hyphen_break_opportunities(text: &str) -> std::borrow::Cow<'_, str> {
@@ -1732,4 +1840,36 @@ pub fn typst_str(text: &str) -> String {
     }
     out.push('"');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pt;
+
+    fn reference(value: f64) -> String {
+        let rounded = (crate::limits::finite(value) * 1000.0).round() / 1000.0;
+        if rounded == 0.0 {
+            return "0pt".to_string();
+        }
+        format!("{rounded}pt")
+    }
+
+    #[test]
+    fn lengths_print_like_rounded_floats() {
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut values = vec![0.0, -0.0, 0.0004, -0.0004, 0.0005, -0.0005, 0.001, 1.0, -1.0, 9.958, -2.691, 72.1, 71.9, 0.35, 1e6, -1e6, 1e9, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.1 + 0.2, 100.0005, 999.9995, 12.3456789];
+        for _ in 0..200_000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let unit = (seed >> 11) as f64 / (1u64 << 53) as f64;
+            values.push((unit - 0.5) * 2_000.0);
+            values.push((unit - 0.5) * 20.0);
+            values.push(((unit - 0.5) * 4_000_000.0).round() / 1000.0);
+            values.push((unit * 20_000.0).round() / 20.0);
+        }
+        for value in values {
+            assert_eq!(pt(value), reference(value), "{value:?}");
+        }
+    }
 }

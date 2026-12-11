@@ -12,6 +12,7 @@ crate-type = ["staticlib", "rlib"]
 typst = "0.15"
 typst-pdf = "0.15"
 typst-layout = "0.15"
+typst-eval = "0.15"
 zip = { version = "8", default-features = false, features = ["deflate"] }
 quick-xml = "0.42"
 ttf-parser = "0.25"
@@ -19,6 +20,13 @@ cfb = "0.14"
 encoding_rs = "0.8"
 png = "0.18"
 pulldown-cmark = { version = "0.13", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[patch.crates-io]
+krilla = { path = "vendor/krilla" }
+rustybuzz = { path = "vendor/rustybuzz" }
+unicode-script = { path = "vendor/unicode-script" }
 
 [profile.dev]
 debug = 0
@@ -27,7 +35,157 @@ incremental = false
 [profile.release]
 debug = false
 incremental = false
-opt-level = "s"
+opt-level = 3
 lto = "fat"
 codegen-units = 1
 strip = true
+
+[profile.release.package.comemo]
+opt-level = 3
+
+[profile.release.package.rustybuzz]
+opt-level = 3
+
+[profile.release.package.siphasher]
+opt-level = 3
+
+[profile.release.package.ttf-parser]
+opt-level = 3
+
+[profile.release.package.typst-layout]
+opt-level = 3
+
+[profile.release.package.typst-utils]
+opt-level = 3
+
+[profile.release.package.krilla]
+opt-level = 3
+
+[profile.release.package.pdf-writer]
+opt-level = 3
+
+[profile.release.package.zlib-rs]
+opt-level = 3
+
+[profile.release.package.unicode-bidi]
+opt-level = 3
+
+[profile.release.package.icu_segmenter]
+opt-level = 3
+
+[profile.release.package.unicode-script]
+opt-level = 3
+
+[profile.release.package.unicode-properties]
+opt-level = 3
+
+[profile.release.package.subsetter]
+opt-level = 3
+
+[profile.release.package.fdeflate]
+opt-level = 3
+
+[profile.release.package.image]
+opt-level = 3
+
+[profile.release.package.png]
+opt-level = 3
+
+[profile.release.package.zune-core]
+opt-level = 3
+
+[profile.release.package.zune-jpeg]
+opt-level = 3
+
+[profile.release.package.biblatex]
+opt-level = "s"
+
+[profile.release.package.ciborium]
+opt-level = "s"
+
+[profile.release.package.citationberg]
+opt-level = "s"
+
+[profile.release.package.csv]
+opt-level = "s"
+
+[profile.release.package.fancy-regex]
+opt-level = "s"
+
+[profile.release.package.hayagriva]
+opt-level = "s"
+
+[profile.release.package.hayro]
+opt-level = "s"
+
+[profile.release.package.hayro-cmap]
+opt-level = "s"
+
+[profile.release.package.hayro-interpret]
+opt-level = "s"
+
+[profile.release.package.hayro-jbig2]
+opt-level = "s"
+
+[profile.release.package.hayro-jpeg2000]
+opt-level = "s"
+
+[profile.release.package.hayro-postscript]
+opt-level = "s"
+
+[profile.release.package.hayro-svg]
+opt-level = "s"
+
+[profile.release.package.hayro-syntax]
+opt-level = "s"
+
+[profile.release.package.hayro-write]
+opt-level = "s"
+
+[profile.release.package.plist]
+opt-level = "s"
+
+[profile.release.package.regex-automata]
+opt-level = "s"
+
+[profile.release.package.regex-syntax]
+opt-level = "s"
+
+[profile.release.package.serde_yaml]
+opt-level = "s"
+
+[profile.release.package.syntect]
+opt-level = "s"
+
+[profile.release.package.toml_edit]
+opt-level = "s"
+
+[profile.release.package.two-face]
+opt-level = "s"
+
+[profile.release.package.typst-html]
+opt-level = "s"
+
+[profile.release.package.typst-svg]
+opt-level = "s"
+
+[profile.release.package.vello_cpu]
+opt-level = "s"
+
+[profile.release.package.wasmi]
+opt-level = "s"
+
+[profile.release.package.wasmi_collections]
+opt-level = "s"
+
+[profile.release.package.wasmi_core]
+opt-level = "s"
+
+[profile.release.package.wasmi_ir]
+opt-level = "s"
+
+[profile.release.package.wasmparser]
+opt-level = "s"
+
+[profile.release.package.zopfli]
+opt-level = "s"

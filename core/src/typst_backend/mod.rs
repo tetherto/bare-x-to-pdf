@@ -1,9 +1,11 @@
 mod chunks;
+mod compile;
 pub mod emit;
 pub mod fonts;
 mod images;
 mod merge;
 mod notes;
+pub(crate) mod warm;
 pub mod world;
 
 use crate::error::Error;
@@ -71,10 +73,11 @@ impl Render {
         let loaded = std::env::var("SIMPLE_CONVERTER_LOAD_TYPST").ok();
         if let Some(path) = &loaded {
             emitted.source = std::fs::read_to_string(path).map_err(|e| Error::new(format!("cannot read typst source: {e}")))?;
+            emitted.unshared_len = emitted.source.len();
         }
-        crate::limits::check_layout_source(emitted.source.len())?;
+        crate::limits::check_layout_source(emitted.unshared_len)?;
 
-        if loaded.is_none() && !self.has_notes() && emitted.source.len() > chunks::CHUNK_SOURCE_BYTES {
+        if loaded.is_none() && !self.has_notes() && emitted.unshared_len > chunks::CHUNK_SOURCE_BYTES {
             let block_sizes = std::mem::take(&mut emitted.block_sizes);
             return Ok(Stage::Chunked(chunks::ChunkedRender::new(block_sizes, emitted.uses_total_pages)));
         }
@@ -99,18 +102,18 @@ impl Render {
 
 impl Drop for Render {
     fn drop(&mut self) {
+        warm::settle();
         typst::comemo::evict(0);
     }
 }
 
 fn layout(emitted: emit::Emitted, fonts: FontSet) -> Result<PagedDocument, Error> {
+    warm::settle();
     let mut world = ConverterWorld::new(emitted.source, fonts);
     for (path, data) in emitted.files {
         world.add_file(&path, data)?;
     }
-    typst::compile::<PagedDocument>(&world)
-        .output
-        .map_err(|errors| Error::new(format!("layout failed: {}", diagnostics(&errors))))
+    compile::compile(&world, world.main_source()).map_err(|errors| Error::new(format!("layout failed: {}", diagnostics(&errors))))
 }
 
 fn export(paged: &PagedDocument, options: &PdfOptions) -> Result<Vec<u8>, Error> {
