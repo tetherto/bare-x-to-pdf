@@ -225,18 +225,21 @@ impl FontSet {
             let Ok(data) = std::fs::read(path) else { continue };
             let data = Bytes::new(data);
             for font in Font::iter(data.clone()) {
+                let vertical = ttf_parser::Face::parse(data.as_slice(), font.index())
+                    .ok()
+                    .map(|face| Vertical::of(&face));
                 infos.push(font.info().clone());
                 faces.push(Face {
                     file,
                     index: font.index(),
-                    vertical: None,
-                    font: OnceLock::from(Some(font)),
+                    vertical,
+                    font: OnceLock::new(),
                 });
             }
             files.push(File {
                 path: path.clone(),
-                head: None,
-                data: OnceLock::from(Some(data)),
+                head: Some(head_digest(&data)),
+                data: OnceLock::new(),
             });
         }
         if faces.is_empty() {
@@ -399,30 +402,43 @@ mod tests {
     fn indexed_fonts_match_fonts_read_from_disk() {
         let dir = root().join("fonts");
         let stamps = stamps(&dir).unwrap();
-        let lazy = FontSet::read(&dir, &stamps, true).unwrap();
-        let eager = FontSet::read(&dir, &stamps, false).unwrap();
-        assert!(lazy.faces.iter().all(|face| face.font.get().is_none()), "the bundled fonts are not in the index");
-        assert!(eager.faces.iter().all(|face| face.font.get().is_some()));
-        assert_eq!(lazy.faces.len(), eager.faces.len());
-        for index in 0..eager.faces.len() {
-            let expected = eager.font(index).unwrap();
-            let loaded = lazy.font(index).unwrap();
+        let indexed = FontSet::read(&dir, &stamps, true).unwrap();
+        let listed = FontSet::read(&dir, &stamps, false).unwrap();
+        assert!(indexed.faces.iter().all(|face| face.font.get().is_none()), "the bundled fonts are not in the index");
+        assert_eq!(indexed.faces.len(), listed.faces.len());
+        for index in 0..listed.faces.len() {
+            let expected = listed.font(index).unwrap();
+            let loaded = indexed.font(index).unwrap();
             assert!(loaded == expected, "font {index} differs");
-            assert_eq!(lazy.book.info(index), Some(loaded.info()));
-            assert_eq!(lazy.book.info(index), eager.book.info(index));
+            assert_eq!(indexed.book.info(index), Some(loaded.info()));
+            assert_eq!(indexed.book.info(index), listed.book.info(index));
         }
-        assert_eq!(lazy.families, eager.families);
-        for family in eager.families.values() {
+        assert_eq!(indexed.families, listed.families);
+        for family in listed.families.values() {
             for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
-                let expected = eager.measure(&family.to_lowercase(), bold, italic);
-                let indexed = lazy.measure(&family.to_lowercase(), bold, italic);
+                let expected = listed.measure(&family.to_lowercase(), bold, italic);
+                let measured = indexed.measure(&family.to_lowercase(), bold, italic);
                 assert_eq!(
-                    (indexed.ascender, indexed.descender, indexed.line_gap),
+                    (measured.ascender, measured.descender, measured.line_gap),
                     (expected.ascender, expected.descender, expected.line_gap),
                     "{family} bold {bold} italic {italic}"
                 );
             }
         }
+    }
+
+    #[test]
+    fn fonts_outside_the_index_are_kept_only_once_used() {
+        let dir = root().join("fonts");
+        let stamps = stamps(&dir).unwrap();
+        let set = FontSet::read(&dir, &stamps, false).unwrap();
+        assert!(set.files.iter().all(|file| file.data.get().is_none()));
+        assert!(set.faces.iter().all(|face| face.font.get().is_none() && face.vertical.is_some()));
+        let used = set.faces.len() / 2;
+        let font = set.font(used).unwrap();
+        assert_eq!(set.book.info(used), Some(font.info()));
+        let kept: Vec<usize> = (0..set.files.len()).filter(|&file| set.files[file].data.get().is_some()).collect();
+        assert_eq!(kept, vec![set.faces[used].file]);
     }
 
     #[test]
