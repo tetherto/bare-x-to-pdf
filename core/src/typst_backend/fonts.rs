@@ -149,7 +149,10 @@ fn indexed(path: &Path, size: u64) -> Option<&'static Indexed> {
 }
 
 fn distrust(path: &Path) {
-    DISTRUSTED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(path.to_path_buf());
+    let mut distrusted = DISTRUSTED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !distrusted.iter().any(|known| known == path) {
+        distrusted.push(path.to_path_buf());
+    }
     *CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 }
 
@@ -169,12 +172,7 @@ impl Loaded {
                         Some(Bytes::new(data))
                     })
                     .clone()?;
-                let font = Font::new(data, face.index)?;
-                let hashed = font.clone();
-                super::warm::ahead(move || {
-                    let _ = typst::utils::hash128(&hashed);
-                });
-                Some(font)
+                Font::new(data, face.index)
             })
             .clone()
     }
@@ -340,12 +338,20 @@ impl FontSet {
             .select(key, variant)
             .or_else(|| self.book.select_family(key).next());
 
-        if let Some(vertical) = index.and_then(|i| self.faces.get(i)).and_then(|face| face.vertical) {
-            let loaded = self.loaded.clone();
-            super::warm::ahead(move || {
-                let _ = index.and_then(|i| loaded.font(i));
-            });
-            return vertical.metrics();
+        if let Some(i) = index {
+            if let Some(face) = self.faces.get(i) {
+                if let Some(vertical) = face.vertical {
+                    if face.font.get().is_none() {
+                        let loaded = self.loaded.clone();
+                        super::warm::ahead(move || {
+                            if let Some(font) = loaded.font(i) {
+                                let _ = typst::utils::hash128(&font);
+                            }
+                        });
+                    }
+                    return vertical.metrics();
+                }
+            }
         }
 
         let Some(font) = index.and_then(|i| self.font(i)) else {

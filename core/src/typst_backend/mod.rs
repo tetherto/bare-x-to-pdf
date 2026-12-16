@@ -75,7 +75,7 @@ impl Render {
             emitted.source = std::fs::read_to_string(path).map_err(|e| Error::new(format!("cannot read typst source: {e}")))?;
             emitted.unshared_len = emitted.source.len();
         }
-        crate::limits::check_layout_source(emitted.unshared_len)?;
+        crate::limits::check_layout_source(emitted.unshared_len.max(emitted.source.len()))?;
 
         if loaded.is_none() && !self.has_notes() && emitted.unshared_len > chunks::CHUNK_SOURCE_BYTES {
             let block_sizes = std::mem::take(&mut emitted.block_sizes);
