@@ -233,5 +233,5 @@ than npm's current `latest` publishes as `latest`; an older one as `release-<maj
 ## License
 
 Apache-2.0. Typst, pulldown-cmark and the other Rust dependencies are Apache-2.0 or MIT.
-Liberation, Carlito and Caladea are under the SIL Open Font License (see `fonts/`);
-OpenSymbol comes from LibreOffice.
+Liberation, Carlito, Caladea and Noto Naskh Arabic are under the SIL Open Font License
+(see `fonts/`); OpenSymbol comes from LibreOffice.
