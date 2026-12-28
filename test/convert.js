@@ -115,6 +115,12 @@ test('converts markdown to pdf when the format is given', async (t) => {
   t.ok(pdf.hasFont)
 })
 
+test('embeds an arabic font for arabic text', async (t) => {
+  const markdown = Buffer.from('يلتزم المورد بتسليم البضائع خلال ثلاثين يوما من تاريخ الطلب.\n')
+  const pdf = await converter.convert(markdown, { from: 'md', to: 'pdf' })
+  t.ok(/\/BaseFont\s*\/[A-Z]{6}\+NotoNaskhArabic/.test(pdf.toString('latin1')))
+})
+
 test('converts OpenDocument spreadsheets and presentations to pdf', async (t) => {
   const ods = fs.readFileSync(path.join(__dirname, '..', 'bench', 'corpus', 'odf-cond-format.ods'))
   t.is(converter.detect(ods), 'ods')

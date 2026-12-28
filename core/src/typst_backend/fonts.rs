@@ -467,4 +467,34 @@ mod tests {
         assert!(!trusted_afterwards);
         assert!(indexed(&source, size).is_some());
     }
+
+    fn arabic_runs(frame: &typst::layout::Frame, out: &mut Vec<(String, u16, bool)>) {
+        use typst::layout::FrameItem;
+        for (_, item) in frame.items() {
+            match item {
+                FrameItem::Group(group) => arabic_runs(&group.frame, out),
+                FrameItem::Text(text) if text.text.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c)) => {
+                    let info = text.font.info();
+                    let missing = text.glyphs.iter().any(|glyph| glyph.id == 0);
+                    out.push((info.family.clone(), info.variant.weight.to_number(), missing));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn arabic_text_falls_back_to_a_bundled_font_that_covers_it() {
+        let fonts = FontSet::load(&root().join("fonts")).unwrap();
+        let sentence = "يلتزم المورد بتسليم البضائع خلال ثلاثين يوما من تاريخ الطلب.";
+        let doc = crate::markdown::read(format!("{sentence}\n\n**{sentence}**\n").as_bytes()).unwrap();
+        let paged = super::super::layout(super::super::emit::emit(&doc, &fonts), fonts).unwrap();
+        let mut runs = Vec::new();
+        for page in paged.pages() {
+            arabic_runs(&page.frame, &mut runs);
+        }
+        runs.dedup();
+        let naskh = |weight| ("Noto Naskh Arabic".to_string(), weight, false);
+        assert_eq!(runs, [naskh(400), naskh(700)]);
+    }
 }
