@@ -17,6 +17,11 @@ enum {
   SC_STATUS_PENDING = 5,
 };
 
+enum {
+  SC_PREVIEW_PNG = 0,
+  SC_PREVIEW_RGBA = 1,
+};
+
 typedef struct {
   uint8_t *data;
   size_t len;
@@ -42,6 +47,19 @@ sc_job_create(
   const char *from,
   const char *to,
   const char *fonts_dir,
+  sc_job_t **job,
+  sc_buffer_t *error
+);
+
+int
+sc_preview_job_create(
+  const uint8_t *input,
+  size_t input_len,
+  const char *from,
+  const char *fonts_dir,
+  uint32_t page,
+  double scale,
+  uint32_t format,
   sc_job_t **job,
   sc_buffer_t *error
 );

@@ -21,7 +21,8 @@ A native addon with a Rust engine that lays pages out with
 | OpenDocument Presentation | `.odp`, `.otp`, `.fodp`            |
 | Markdown                  | `.md`, `.markdown`                 |
 
-The `from` name for each is the extension without its dot, and PDF is the only output.
+The `from` name for each is the extension without its dot. PDF is the only format a document
+converts to, and `preview()` draws one of its pages as a PNG image.
 Markdown is CommonMark plus GitHub tables, task lists and strikethrough. Legacy
 PowerPoint (`.ppt`), `.pptm`, `.potx`, `.ppsx`, Rich Text and HTML are not read.
 
@@ -92,6 +93,15 @@ Input is a `Uint8Array` or `ArrayBuffer` and the result is a `Buffer`. `convert(
 the libuv thread pool and does not block the JavaScript thread; `convertSync()` runs on the
 calling thread.
 
+For a thumbnail or a page image, `preview()` draws one page as a PNG without writing a PDF,
+or hands back the raw pixels to encode some other way:
+
+```js
+const firstPage = await converter.preview(docxBytes)
+const thirdPageSharp = await converter.preview(docxBytes, { page: 2, scale: 2 })
+const { width, height, data } = await converter.preview(docxBytes, { format: 'rgba' })
+```
+
 ## API
 
 ### `const pdf = await convert(input, options)`
@@ -112,6 +122,33 @@ errors reject the promise.
 
 Convert `input` on the calling thread and return a `Buffer`. Takes the same options as
 `convert()`.
+
+### `const image = await preview(input[, options])`
+
+Draw one page of `input` off the JavaScript thread and resolve with a `Buffer` holding a PNG
+image, 8-bit RGB on white paper. The page is laid out exactly as `convert()` lays it out for
+the PDF. Invalid options and conversion errors reject the promise.
+
+- `options.page` — the page to draw, counted from `0`. The first page when omitted. A page
+  past the end of the document rejects with an error that says how many pages there are.
+- `options.scale` — pixels per point. `1` when omitted, which is 72 pixels per inch and
+  612 × 792 pixels for a Letter page; `2` doubles each side. Values below `1` make smaller
+  images.
+- `options.format` — `'png'` when omitted. With `'rgba'` the result is `{ width, height, data }`
+  instead: `data` is a `Buffer` of `width * height * 4` bytes, one red, green, blue and alpha
+  byte per pixel in rows from the top. The page is drawn on white paper, so every pixel is
+  opaque. This is the shape [`bare-media`](https://github.com/holepunchto/bare-media) encodes
+  to JPEG, WebP and other formats, and it skips the PNG encoding.
+- `options.from`, `options.fontsDir` and `options.signal` — as for `convert()`.
+
+The document is laid out to find the page, and no PDF is written. A
+[long document](#long-documents) is laid out only as far as the chunk that holds the page,
+unless it prints a page total, which needs every page counted first.
+
+### `const image = previewSync(input[, options])`
+
+Draw one page of `input` on the calling thread and return what `preview()` resolves with.
+Takes the same options.
 
 ### `detect(input)`
 
@@ -147,6 +184,9 @@ file:
 - A document whose content needs more than 64 MB of Typst source to lay out, about 8,000
   pages of dense text.
 - A spreadsheet that would print more than 30,000 cells.
+- A preview that takes more than 50 megapixels to draw, counting the page image and every
+  picture, gradient and pattern fill on the page at the size it is drawn. Ask for a smaller
+  `scale`.
 
 Clamped:
 
@@ -191,6 +231,9 @@ pages, which takes about 350 ms on a desktop natively and 550 ms in WebAssembly.
 `convertSync()` also checks `signal.aborted` between steps, but it blocks its thread, so no
 `abort` event can run in the meantime. It only stops early for a signal whose `aborted` can
 change from another thread, for example one that reads a `SharedArrayBuffer`.
+
+`preview()` and `previewSync()` run the same steps, with drawing the page in place of writing
+the PDF, and check the signal the same way.
 
 ## Long documents
 

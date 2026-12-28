@@ -21,6 +21,7 @@ pub const MIN_PAGE_SIDE: f64 = 72.0;
 pub const MAX_PAGE_SIDE: f64 = 14_400.0;
 pub const MAX_LENGTH: f64 = 1_000_000.0;
 pub const MAX_LAYOUT_SOURCE_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_PREVIEW_PIXELS: u64 = 50_000_000;
 
 pub fn check_layout_source(bytes: usize) -> Result<(), Error> {
     if bytes > MAX_LAYOUT_SOURCE_BYTES {
