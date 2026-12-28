@@ -55,7 +55,13 @@ function attempt(fn) {
 }
 
 test('the wasm addon exports only synchronous calls', { skip }, (t) => {
-  t.alike(Object.keys(load()), ['convertSync', 'createJob', 'stepJobSync', 'releaseJob'])
+  t.alike(Object.keys(load()), [
+    'convertSync',
+    'createJob',
+    'createPreviewJob',
+    'stepJobSync',
+    'releaseJob'
+  ])
 })
 
 test('the wasm addon matches the native build', { skip }, (t) => {
@@ -144,6 +150,32 @@ test('a wasm job released midway stops, and the instance stays usable', { skip }
 
   const pdf = Buffer.from(binding.convertSync(markdown, 'md', 'pdf', '/fonts'))
   t.is(pdf.subarray(0, 5).toString(), '%PDF-', 'the instance converts afterwards')
+})
+
+function finish(binding, job) {
+  while (true) {
+    const output = binding.stepJobSync(job)
+    if (output === null) continue
+    binding.releaseJob(job)
+    return Buffer.from(output)
+  }
+}
+
+test('a wasm preview job draws the page the native build draws', { skip }, (t) => {
+  const binding = load()
+  const docx = fs.readFileSync(path.join(fixtures, 'chunked-no-cut.docx'))
+
+  const png = finish(binding, binding.createPreviewJob(docx, 'docx', '/fonts', 1, 2))
+  const expected = finish(native, native.createPreviewJob(docx, 'docx', converter.FONTS_DIR, 1, 2))
+  t.is(png.toString('latin1', 1, 4), 'PNG')
+  t.ok(png.subarray(0, 33).equals(expected.subarray(0, 33)), 'the same header and size')
+
+  const job = binding.createPreviewJob(docx, 'docx', '/fonts', 1000, 1)
+  t.exception(() => finish(binding, job), /out of range/)
+  t.exception.all(() => binding.createPreviewJob(docx, 'docx', '/fonts', '1', 1), /numbers/)
+
+  const again = finish(binding, binding.createPreviewJob(docx, 'docx', '/fonts', 1, 2))
+  t.ok(again.equals(png), 'the instance previews afterwards')
 })
 
 function withPrebuild(fn) {

@@ -9,6 +9,7 @@ async function runTests() {
 
   await test.load(import.meta.resolve('./convert.js'))
   await test.load(import.meta.resolve('./cancel.js'))
+  await test.load(import.meta.resolve('./preview.js'))
   await test.load(import.meta.resolve('./types.js'))
   await test.load(import.meta.resolve('./hostile.js'))
   await test.load(import.meta.resolve('./wasm.js'))

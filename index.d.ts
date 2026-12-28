@@ -35,6 +35,18 @@ export function convert(input: Uint8Array | ArrayBuffer, opts: ConvertOptions): 
 
 export function convertSync(input: Uint8Array | ArrayBuffer, opts: ConvertOptions): Buffer
 
+export interface PreviewOptions {
+  from?: Format | string
+  fontsDir?: string
+  page?: number
+  scale?: number
+  signal?: { readonly aborted: boolean; readonly reason?: unknown } | null
+}
+
+export function preview(input: Uint8Array | ArrayBuffer, opts?: PreviewOptions): Promise<Buffer>
+
+export function previewSync(input: Uint8Array | ArrayBuffer, opts?: PreviewOptions): Buffer
+
 export function detect(input: Uint8Array | ArrayBuffer): Format | null
 
 export function supports(from: string, to: string): boolean

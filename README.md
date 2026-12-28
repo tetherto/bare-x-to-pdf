@@ -18,7 +18,8 @@ A native addon with a Rust engine that lays pages out with
 | OpenDocument Presentation | `.odp`, `.otp`, `.fodp`            |
 | Markdown                  | `.md`, `.markdown`                 |
 
-The `from` name for each is the extension without its dot, and PDF is the only output.
+The `from` name for each is the extension without its dot. PDF is the only format a document
+converts to, and `preview()` draws one of its pages as a PNG image.
 Markdown is CommonMark plus GitHub tables, task lists and strikethrough. Legacy
 PowerPoint (`.ppt`), `.pptm`, `.potx`, `.ppsx`, Rich Text and HTML are not read.
 
@@ -89,6 +90,13 @@ Input is a `Uint8Array` or `ArrayBuffer` and the result is a `Buffer`. `convert(
 the libuv thread pool and does not block the JavaScript thread; `convertSync()` runs on the
 calling thread.
 
+For a thumbnail or a page image, `preview()` draws one page as a PNG without writing a PDF:
+
+```js
+const firstPage = await converter.preview(docxBytes)
+const thirdPageSharp = await converter.preview(docxBytes, { page: 2, scale: 2 })
+```
+
 ## API
 
 ### `const pdf = await convert(input, options)`
@@ -109,6 +117,28 @@ errors reject the promise.
 
 Convert `input` on the calling thread and return a `Buffer`. Takes the same options as
 `convert()`.
+
+### `const png = await preview(input[, options])`
+
+Draw one page of `input` off the JavaScript thread and resolve with a `Buffer` holding a PNG
+image, 8-bit RGB on white paper. The page is laid out exactly as `convert()` lays it out for
+the PDF. Invalid options and conversion errors reject the promise.
+
+- `options.page` — the page to draw, counted from `0`. The first page when omitted. A page
+  past the end of the document rejects with an error that says how many pages there are.
+- `options.scale` — pixels per point. `1` when omitted, which is 72 pixels per inch and
+  612 × 792 pixels for a Letter page; `2` doubles each side. Values below `1` make smaller
+  images.
+- `options.from`, `options.fontsDir` and `options.signal` — as for `convert()`.
+
+The document is laid out to find the page, and no PDF is written. A
+[long document](#long-documents) is laid out only as far as the chunk that holds the page,
+unless it prints a page total, which needs every page counted first.
+
+### `const png = previewSync(input[, options])`
+
+Draw one page of `input` on the calling thread and return the PNG `Buffer`. Takes the same
+options as `preview()`.
 
 ### `detect(input)`
 
@@ -144,6 +174,7 @@ file:
 - A document whose content needs more than 64 MB of Typst source to lay out, about 8,000
   pages of dense text.
 - A spreadsheet that would print more than 30,000 cells.
+- A preview of more than 50 megapixels. Ask for a smaller `scale`.
 
 Clamped:
 
@@ -188,6 +219,9 @@ pages, which takes about 350 ms on a desktop natively and 550 ms in WebAssembly.
 `convertSync()` also checks `signal.aborted` between steps, but it blocks its thread, so no
 `abort` event can run in the meantime. It only stops early for a signal whose `aborted` can
 change from another thread, for example one that reads a `SharedArrayBuffer`.
+
+`preview()` and `previewSync()` run the same steps, with drawing the page in place of writing
+the PDF, and check the signal the same way.
 
 ## Long documents
 

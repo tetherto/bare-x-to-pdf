@@ -1,0 +1,143 @@
+use simple_converter_core::{preview, Job, Options, Preview};
+use std::path::{Path, PathBuf};
+
+const FIRST: Preview = Preview { page: 0, scale: 1.0 };
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
+}
+
+fn fixture(name: &str) -> Vec<u8> {
+    std::fs::read(root().join("test/fixtures").join(name)).unwrap()
+}
+
+fn options() -> Options<'static> {
+    use std::sync::OnceLock;
+    static FONTS: OnceLock<PathBuf> = OnceLock::new();
+    Options {
+        fonts_dir: FONTS.get_or_init(|| root().join("fonts")),
+    }
+}
+
+fn long_markdown() -> Vec<u8> {
+    let mut text = String::new();
+    for i in 0..20000 {
+        text.push_str(&format!("Paragraph {i} with enough words to fill a line of body text in the document.\n\n"));
+    }
+    text.into_bytes()
+}
+
+struct Image {
+    width: u32,
+    height: u32,
+    rgb: Vec<u8>,
+}
+
+impl Image {
+    fn decode(png: &[u8]) -> Image {
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
+        let mut rgb = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut rgb).unwrap();
+        assert_eq!(info.color_type, png::ColorType::Rgb);
+        assert_eq!(info.bit_depth, png::BitDepth::Eight);
+        rgb.truncate(info.buffer_size());
+        Image {
+            width: info.width,
+            height: info.height,
+            rgb,
+        }
+    }
+
+    fn ink(&self) -> usize {
+        self.rgb.chunks_exact(3).filter(|pixel| pixel.iter().all(|channel| *channel < 128)).count()
+    }
+}
+
+fn steps(mut job: Job) -> (usize, Vec<u8>) {
+    let mut count = 0;
+    loop {
+        count += 1;
+        if let Some(output) = job.step().unwrap() {
+            return (count, output);
+        }
+    }
+}
+
+#[test]
+fn the_first_page_is_drawn_at_72_pixels_per_inch() {
+    let image = Image::decode(&preview(&fixture("sdk-sample.docx"), "docx", &FIRST, &options()).unwrap());
+    assert_eq!((image.width, image.height), (612, 792));
+    assert!(image.ink() > 1000, "only {} dark pixels", image.ink());
+    assert_eq!(&image.rgb[..3], [255, 255, 255]);
+}
+
+#[test]
+fn scale_multiplies_the_pixel_size() {
+    let double = Preview { page: 0, scale: 2.0 };
+    let image = Image::decode(&preview(&fixture("sdk-sample.docx"), "docx", &double, &options()).unwrap());
+    assert_eq!((image.width, image.height), (1224, 1584));
+
+    let third = Preview { page: 0, scale: 1.0 / 3.0 };
+    let image = Image::decode(&preview(&fixture("sdk-sample.docx"), "docx", &third, &options()).unwrap());
+    assert_eq!((image.width, image.height), (204, 264));
+}
+
+#[test]
+fn any_page_can_be_asked_for() {
+    let input = fixture("chunked-no-cut.docx");
+    let first = preview(&input, "docx", &FIRST, &options()).unwrap();
+    let last = preview(&input, "docx", &Preview { page: 35, scale: 1.0 }, &options()).unwrap();
+    assert_ne!(first, last);
+    assert!(Image::decode(&last).ink() > 0);
+
+    let error = preview(&input, "docx", &Preview { page: 36, scale: 1.0 }, &options()).unwrap_err();
+    assert_eq!(error.message(), "page 36 is out of range: the document has 36 pages, counted from 0");
+    assert!(!error.is_limit());
+}
+
+#[test]
+fn a_long_document_stops_at_the_chunk_that_holds_the_page() {
+    let input = long_markdown();
+    let (all, _) = steps(Job::new(&input[..], "md", "pdf", &options()).unwrap());
+    let (early, first) = steps(Job::preview(&input[..], "md", &FIRST, &options()).unwrap());
+    assert!(all > 5, "only {all} steps");
+    assert_eq!(early, 3);
+    assert!(Image::decode(&first).ink() > 1000);
+
+    let (late, page) = steps(Job::preview(&input[..], "md", &Preview { page: 400, scale: 1.0 }, &options()).unwrap());
+    assert!(late > early && late < all, "{late} steps of {all}");
+    assert_ne!(page, first);
+    assert!(Image::decode(&page).ink() > 1000);
+
+    let mut job = Job::preview(&input[..], "md", &Preview { page: 100_000, scale: 1.0 }, &options()).unwrap();
+    let error = loop {
+        match job.step() {
+            Ok(None) => continue,
+            Ok(Some(_)) => panic!("page 100000 was drawn"),
+            Err(error) => break error,
+        }
+    };
+    assert!(error.message().starts_with("page 100000 is out of range: the document has "), "{}", error.message());
+}
+
+#[test]
+fn an_image_past_the_pixel_limit_is_refused() {
+    let huge = Preview { page: 0, scale: 20.0 };
+    let error = preview(&fixture("sdk-sample.docx"), "docx", &huge, &options()).unwrap_err();
+    assert!(error.is_limit());
+    assert!(error.message().contains("12240 by 15840 pixels"), "{}", error.message());
+}
+
+#[test]
+fn a_scale_that_is_not_positive_is_refused() {
+    for scale in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let error = Job::preview(&b"# Title"[..], "md", &Preview { page: 0, scale }, &options()).err().unwrap();
+        assert_eq!(error.message(), "scale must be a positive number");
+    }
+}
+
+#[test]
+fn a_format_that_cannot_be_read_is_refused() {
+    let error = Job::preview(&b"%PDF"[..], "pdf", &FIRST, &options()).err().unwrap();
+    assert_eq!(error.message(), "conversion from pdf to png is not supported");
+}

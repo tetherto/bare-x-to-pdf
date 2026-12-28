@@ -56,6 +56,7 @@ const FLAT_XML_KIND = /opendocument\.(spreadsheet|presentation)/
 
 const MAX_ZIP_NAMES = 65536
 const FLAT_XML_HEAD = 65536
+const MAX_PAGE = 0xffffffff
 
 function codes(text) {
   return Array.from(text, (char) => char.charCodeAt(0))
@@ -262,29 +263,58 @@ function prepare(input, opts) {
   const bytes = toBytes(input)
   if (opts.to === undefined || opts.to === null) throw new TypeError('convert: opts.to is required')
   if (typeof opts.to !== 'string') throw new TypeError('convert: opts.to must be a string')
-  if (!optional(opts.from)) throw new TypeError('convert: opts.from must be a string')
-  if (!optional(opts.fontsDir)) throw new TypeError('convert: opts.fontsDir must be a string')
-  if (opts.fontsDir && opts.fontsDir.includes('\0')) {
-    throw new TypeError('convert: opts.fontsDir must not contain NUL characters')
-  }
-  const signal = opts.signal === undefined || opts.signal === null ? null : opts.signal
-  if (signal !== null && !isSignal(signal)) {
-    throw new TypeError('convert: opts.signal must be an AbortSignal')
-  }
+  const { from, fontsDir, signal } = source('convert', bytes, opts)
 
   const to = normalize(opts.to)
-  const from = normalize(opts.from) || detect(bytes)
-  if (!from) throw new Error('convert: could not detect the input format, pass opts.from')
-
   if (!supports(from, to)) {
     throw new Error(`convert: ${from} to ${to} is not supported`)
   }
 
-  return { args: [bytes, from, to, opts.fontsDir || FONTS_DIR], signal }
+  return { args: [bytes, from, to, fontsDir], signal }
+}
+
+function preparePreview(input, opts) {
+  const bytes = toBytes(input)
+  const page = missing(opts.page) ? 0 : opts.page
+  if (!Number.isInteger(page) || page < 0 || page > MAX_PAGE) {
+    throw new TypeError('preview: opts.page must be a page index, 0 for the first page')
+  }
+  const scale = missing(opts.scale) ? 1 : opts.scale
+  if (typeof scale !== 'number' || !Number.isFinite(scale) || scale <= 0) {
+    throw new TypeError('preview: opts.scale must be a positive number')
+  }
+  const { from, fontsDir, signal } = source('preview', bytes, opts)
+
+  if (!Object.hasOwn(CONVERSIONS, from)) {
+    throw new Error(`preview: ${from} is not supported`)
+  }
+
+  return { args: [bytes, from, fontsDir, page, scale], signal }
+}
+
+function source(name, bytes, opts) {
+  if (!optional(opts.from)) throw new TypeError(`${name}: opts.from must be a string`)
+  if (!optional(opts.fontsDir)) throw new TypeError(`${name}: opts.fontsDir must be a string`)
+  if (opts.fontsDir && opts.fontsDir.includes('\0')) {
+    throw new TypeError(`${name}: opts.fontsDir must not contain NUL characters`)
+  }
+  const signal = missing(opts.signal) ? null : opts.signal
+  if (signal !== null && !isSignal(signal)) {
+    throw new TypeError(`${name}: opts.signal must be an AbortSignal`)
+  }
+
+  const from = normalize(opts.from) || detect(bytes)
+  if (!from) throw new Error(`${name}: could not detect the input format, pass opts.from`)
+
+  return { from, fontsDir: opts.fontsDir || FONTS_DIR, signal }
+}
+
+function missing(value) {
+  return value === undefined || value === null
 }
 
 function optional(value) {
-  return value === undefined || value === null || typeof value === 'string'
+  return missing(value) || typeof value === 'string'
 }
 
 function isSignal(value) {
@@ -303,22 +333,19 @@ function nextTurn() {
   return new Promise((resolve) => setImmediate(resolve))
 }
 
-async function convert(input, opts = {}) {
-  const { args, signal } = prepare(input, opts)
-  throwIfAborted(signal)
-  const job = binding.createJob(...args)
+async function run(job, signal) {
   let stepThrew = false
   try {
     while (true) {
       if (binding.stepJob === undefined) await nextTurn()
       throwIfAborted(signal)
       stepThrew = true
-      const pdf =
+      const output =
         binding.stepJob === undefined ? binding.stepJobSync(job) : await binding.stepJob(job)
       stepThrew = false
-      if (pdf !== null) {
+      if (output !== null) {
         throwIfAborted(signal)
-        return Buffer.from(pdf)
+        return Buffer.from(output)
       }
     }
   } finally {
@@ -326,23 +353,44 @@ async function convert(input, opts = {}) {
   }
 }
 
-function convertSync(input, opts = {}) {
-  const { args, signal } = prepare(input, opts)
-  if (signal === null) return Buffer.from(binding.convertSync(...args))
-  throwIfAborted(signal)
-  const job = binding.createJob(...args)
+function runSync(job, signal) {
   let stepThrew = false
   try {
     while (true) {
       stepThrew = true
-      const pdf = binding.stepJobSync(job)
+      const output = binding.stepJobSync(job)
       stepThrew = false
       throwIfAborted(signal)
-      if (pdf !== null) return Buffer.from(pdf)
+      if (output !== null) return Buffer.from(output)
     }
   } finally {
     if (!stepThrew) binding.releaseJob(job)
   }
+}
+
+async function convert(input, opts = {}) {
+  const { args, signal } = prepare(input, opts)
+  throwIfAborted(signal)
+  return await run(binding.createJob(...args), signal)
+}
+
+function convertSync(input, opts = {}) {
+  const { args, signal } = prepare(input, opts)
+  if (signal === null) return Buffer.from(binding.convertSync(...args))
+  throwIfAborted(signal)
+  return runSync(binding.createJob(...args), signal)
+}
+
+async function preview(input, opts = {}) {
+  const { args, signal } = preparePreview(input, opts)
+  throwIfAborted(signal)
+  return await run(binding.createPreviewJob(...args), signal)
+}
+
+function previewSync(input, opts = {}) {
+  const { args, signal } = preparePreview(input, opts)
+  throwIfAborted(signal)
+  return runSync(binding.createPreviewJob(...args), signal)
 }
 
 function supports(from, to) {
@@ -367,6 +415,8 @@ function toBytes(input) {
 
 exports.convert = convert
 exports.convertSync = convertSync
+exports.preview = preview
+exports.previewSync = previewSync
 exports.detect = detect
 exports.supports = supports
 exports.conversions = conversions

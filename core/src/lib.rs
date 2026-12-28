@@ -20,7 +20,7 @@ use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use typst_backend::Render;
+use typst_backend::{Output, Render};
 
 #[cfg(all(target_family = "wasm", not(target_feature = "atomics")))]
 #[global_allocator]
@@ -30,13 +30,17 @@ pub struct Options<'a> {
     pub fonts_dir: &'a Path,
 }
 
+pub struct Preview {
+    pub page: usize,
+    pub scale: f64,
+}
+
 pub fn convert(input: &[u8], from: &str, to: &str, options: &Options) -> Result<Vec<u8>, Error> {
-    let mut job = Job::new(input, from, to, options)?;
-    loop {
-        if let Some(pdf) = job.step()? {
-            return Ok(pdf);
-        }
-    }
+    Job::new(input, from, to, options)?.finish()
+}
+
+pub fn preview(input: &[u8], from: &str, preview: &Preview, options: &Options) -> Result<Vec<u8>, Error> {
+    Job::preview(input, from, preview, options)?.finish()
 }
 
 pub struct Job<'a> {
@@ -49,6 +53,7 @@ enum Stage<'a> {
         reader: Reader,
         compound: bool,
         fonts_dir: PathBuf,
+        output: Output,
     },
     Render(Render),
     Finished,
@@ -56,16 +61,41 @@ enum Stage<'a> {
 
 impl<'a> Job<'a> {
     pub fn new(input: impl Into<Cow<'a, [u8]>>, from: &str, to: &str, options: &Options) -> Result<Job<'a>, Error> {
-        let input = input.into();
-        let (reader, compound) = Reader::for_input(&input, from, to)?;
+        Job::start(input.into(), from, to, (to == "pdf").then_some(Output::Pdf), options)
+    }
+
+    pub fn preview(input: impl Into<Cow<'a, [u8]>>, from: &str, preview: &Preview, options: &Options) -> Result<Job<'a>, Error> {
+        if !(preview.scale.is_finite() && preview.scale > 0.0) {
+            return Err(Error::new("scale must be a positive number"));
+        }
+        let output = Output::Png {
+            page: preview.page,
+            scale: preview.scale,
+        };
+        Job::start(input.into(), from, "png", Some(output), options)
+    }
+
+    fn start(input: Cow<'a, [u8]>, from: &str, to: &str, output: Option<Output>, options: &Options) -> Result<Job<'a>, Error> {
+        let Some(((reader, compound), output)) = Reader::for_input(&input, from).zip(output) else {
+            return Err(unsupported(&input, from, to));
+        };
         Ok(Job {
             stage: Stage::Read {
                 input,
                 reader,
                 compound,
                 fonts_dir: options.fonts_dir.to_path_buf(),
+                output,
             },
         })
+    }
+
+    fn finish(mut self) -> Result<Vec<u8>, Error> {
+        loop {
+            if let Some(output) = self.step()? {
+                return Ok(output);
+            }
+        }
     }
 
     pub fn step(&mut self) -> Result<Option<Vec<u8>>, Error> {
@@ -75,20 +105,21 @@ impl<'a> Job<'a> {
                 reader,
                 compound,
                 fonts_dir,
+                output,
             } => {
                 typst_backend::warm::first_conversion(&fonts_dir);
                 let reader = if compound { reader.for_compound(&input) } else { reader };
                 let document = reader.read(&input)?;
                 drop(input);
-                self.stage = Stage::Render(Render::new(document, &fonts_dir)?);
+                self.stage = Stage::Render(Render::new(document, &fonts_dir, output)?);
                 Ok(None)
             }
             Stage::Render(mut render) => {
-                let pdf = render.step()?;
-                if pdf.is_none() {
+                let output = render.step()?;
+                if output.is_none() {
                     self.stage = Stage::Render(render);
                 }
-                Ok(pdf)
+                Ok(output)
             }
             Stage::Finished => Err(Error::new("the conversion has already finished")),
         }
@@ -109,26 +140,23 @@ enum Reader {
 }
 
 impl Reader {
-    fn for_input(input: &[u8], from: &str, to: &str) -> Result<(Reader, bool), Error> {
+    fn for_input(input: &[u8], from: &str) -> Option<(Reader, bool)> {
+        let reader = Reader::named(declared(input, from, None))?;
         let compound = input.starts_with(&COMPOUND_MAGIC);
-        if let Some(reader) = Reader::named(declared(input, from, None), to) {
-            return Ok((reader, compound && matches!(reader, Reader::Doc | Reader::Xls | Reader::Xlsx)));
-        }
-        let from = declared(input, from, compound.then(|| compound_kind(input)).flatten());
-        Err(Error::new(format!("conversion from {from} to {to} is not supported")))
+        Some((reader, compound && matches!(reader, Reader::Doc | Reader::Xls | Reader::Xlsx)))
     }
 
-    fn named(from: &str, to: &str) -> Option<Reader> {
-        match (from, to) {
-            ("docx" | "docm" | "dotx" | "dotm", "pdf") => Some(Reader::Docx),
-            ("doc" | "dot", "pdf") => Some(Reader::Doc),
-            ("odt" | "ott" | "fodt", "pdf") => Some(Reader::Odt),
-            ("xlsx" | "xlsm" | "xltx" | "xltm", "pdf") => Some(Reader::Xlsx),
-            ("odp" | "otp" | "fodp", "pdf") => Some(Reader::Odp),
-            ("ods" | "ots" | "fods", "pdf") => Some(Reader::Ods),
-            ("xls" | "xlt", "pdf") => Some(Reader::Xls),
-            ("md" | "markdown", "pdf") => Some(Reader::Markdown),
-            ("pptx", "pdf") => Some(Reader::Pptx),
+    fn named(from: &str) -> Option<Reader> {
+        match from {
+            "docx" | "docm" | "dotx" | "dotm" => Some(Reader::Docx),
+            "doc" | "dot" => Some(Reader::Doc),
+            "odt" | "ott" | "fodt" => Some(Reader::Odt),
+            "xlsx" | "xlsm" | "xltx" | "xltm" => Some(Reader::Xlsx),
+            "odp" | "otp" | "fodp" => Some(Reader::Odp),
+            "ods" | "ots" | "fods" => Some(Reader::Ods),
+            "xls" | "xlt" => Some(Reader::Xls),
+            "md" | "markdown" => Some(Reader::Markdown),
+            "pptx" => Some(Reader::Pptx),
             _ => None,
         }
     }
@@ -157,6 +185,12 @@ impl Reader {
 }
 
 const COMPOUND_MAGIC: [u8; 4] = [0xD0, 0xCF, 0x11, 0xE0];
+
+fn unsupported(input: &[u8], from: &str, to: &str) -> Error {
+    let compound = input.starts_with(&COMPOUND_MAGIC).then(|| compound_kind(input)).flatten();
+    let from = declared(input, from, compound);
+    Error::new(format!("conversion from {from} to {to} is not supported"))
+}
 
 fn declared<'f>(input: &[u8], from: &'f str, compound: Option<&str>) -> &'f str {
     match from {
@@ -245,12 +279,11 @@ unsafe fn guarded<T>(error: *mut Buffer, run: impl FnOnce() -> Result<T, Error>)
 struct Arguments<'a> {
     input: &'a [u8],
     from: String,
-    to: String,
     fonts_dir: PathBuf,
 }
 
 impl Arguments<'_> {
-    unsafe fn read(input: *const u8, input_len: usize, from: *const c_char, to: *const c_char, fonts_dir: *const c_char) -> Result<Self, Error> {
+    unsafe fn read(input: *const u8, input_len: usize, from: *const c_char, fonts_dir: *const c_char) -> Result<Self, Error> {
         Ok(Arguments {
             input: if input.is_null() {
                 &[]
@@ -258,7 +291,6 @@ impl Arguments<'_> {
                 std::slice::from_raw_parts(input, input_len)
             },
             from: c_string(from, "from")?,
-            to: c_string(to, "to")?,
             fonts_dir: PathBuf::from(c_string(fonts_dir, "fontsDir")?),
         })
     }
@@ -287,8 +319,9 @@ pub unsafe extern "C" fn sc_convert(
     *error = Buffer::empty();
 
     let result = guarded(error, || {
-        let args = Arguments::read(input, input_len, from, to, fonts_dir)?;
-        convert(args.input, &args.from, &args.to, &args.options())
+        let to = c_string(to, "to")?;
+        let args = Arguments::read(input, input_len, from, fonts_dir)?;
+        convert(args.input, &args.from, &to, &args.options())
     });
 
     match result {
@@ -317,8 +350,40 @@ pub unsafe extern "C" fn sc_job_create(
     *error = Buffer::empty();
 
     let result = guarded(error, || {
-        let args = Arguments::read(input, input_len, from, to, fonts_dir)?;
-        Job::new(args.input.to_vec(), &args.from, &args.to, &args.options())
+        let to = c_string(to, "to")?;
+        let args = Arguments::read(input, input_len, from, fonts_dir)?;
+        Job::new(args.input.to_vec(), &args.from, &to, &args.options())
+    });
+    match result {
+        Ok(created) => {
+            *job = Box::into_raw(Box::new(created));
+            STATUS_OK
+        }
+        Err(status) => status,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sc_preview_job_create(
+    input: *const u8,
+    input_len: usize,
+    from: *const c_char,
+    fonts_dir: *const c_char,
+    page: u32,
+    scale: f64,
+    job: *mut *mut Job<'static>,
+    error: *mut Buffer,
+) -> i32 {
+    if job.is_null() || error.is_null() {
+        return STATUS_INVALID;
+    }
+    *job = std::ptr::null_mut();
+    *error = Buffer::empty();
+
+    let result = guarded(error, || {
+        let args = Arguments::read(input, input_len, from, fonts_dir)?;
+        let preview = Preview { page: page as usize, scale };
+        Job::preview(args.input.to_vec(), &args.from, &preview, &args.options())
     });
     match result {
         Ok(created) => {

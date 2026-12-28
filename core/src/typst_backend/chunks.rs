@@ -1,6 +1,6 @@
 use super::emit::{self, Chunk};
 use super::fonts::FontSet;
-use super::{export, layout, merge};
+use super::{export, layout, merge, missing_page, raster, Output};
 use crate::error::Error;
 use crate::model::Document;
 use std::num::NonZeroUsize;
@@ -21,6 +21,7 @@ type Cursor = (usize, usize);
 pub struct ChunkedRender {
     paginate: Paginate,
     pdfs: Vec<Vec<u8>>,
+    pages: usize,
 }
 
 impl ChunkedRender {
@@ -32,23 +33,38 @@ impl ChunkedRender {
         ChunkedRender {
             paginate: Paginate::new(sizes, uses_total_pages, budget),
             pdfs: Vec::new(),
+            pages: 0,
         }
     }
 
-    pub fn step(&mut self, doc: &Document, fonts: &FontSet) -> Result<Option<Vec<u8>>, Error> {
+    pub fn step(&mut self, doc: &Document, fonts: &FontSet, output: Output) -> Result<Option<Vec<u8>>, Error> {
         if self.paginate.finished() {
-            return merge::merge(&self.pdfs).map(Some);
-        }
-        if let Some((paged, keep)) = self.paginate.step(doc, fonts)? {
-            let options = PdfOptions {
-                tagged: false,
-                page_ranges: Some(PageRanges::new(vec![NonZeroUsize::new(1)..=NonZeroUsize::new(keep)])),
-                ..PdfOptions::default()
+            return match output {
+                Output::Pdf => merge::merge(&self.pdfs).map(Some),
+                Output::Png { page, .. } => Err(missing_page(page, self.pages)),
             };
-            self.pdfs.push(export(&paged, &options)?);
+        }
+        let mut png = None;
+        if let Some((paged, keep)) = self.paginate.step(doc, fonts)? {
+            match output {
+                Output::Pdf => {
+                    let options = PdfOptions {
+                        tagged: false,
+                        page_ranges: Some(PageRanges::new(vec![NonZeroUsize::new(1)..=NonZeroUsize::new(keep)])),
+                        ..PdfOptions::default()
+                    };
+                    self.pdfs.push(export(&paged, &options)?);
+                }
+                Output::Png { page, scale } => {
+                    if let Some(found) = page.checked_sub(self.pages).filter(|index| *index < keep) {
+                        png = Some(raster::png(&paged.pages()[found], scale)?);
+                    }
+                }
+            }
+            self.pages += keep;
         }
         typst::comemo::evict(0);
-        Ok(None)
+        Ok(png)
     }
 }
 
@@ -312,7 +328,7 @@ mod tests {
             let mut steps = 0;
             let pdf = loop {
                 steps += 1;
-                if let Some(pdf) = render.step(&doc, &fonts).unwrap() {
+                if let Some(pdf) = render.step(&doc, &fonts, Output::Pdf).unwrap() {
                     break pdf;
                 }
             };

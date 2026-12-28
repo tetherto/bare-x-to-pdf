@@ -47,6 +47,18 @@ sc_job_create(
 );
 
 int
+sc_preview_job_create(
+  const uint8_t *input,
+  size_t input_len,
+  const char *from,
+  const char *fonts_dir,
+  uint32_t page,
+  double scale,
+  sc_job_t **job,
+  sc_buffer_t *error
+);
+
+int
 sc_job_step(sc_job_t *job, sc_buffer_t *out, sc_buffer_t *error);
 
 void

@@ -5,6 +5,7 @@ pub mod fonts;
 mod images;
 mod merge;
 mod notes;
+mod raster;
 pub(crate) mod warm;
 pub mod world;
 
@@ -17,9 +18,16 @@ use typst_layout::PagedDocument;
 use typst_pdf::PdfOptions;
 use world::ConverterWorld;
 
+#[derive(Clone, Copy)]
+pub enum Output {
+    Pdf,
+    Png { page: usize, scale: f64 },
+}
+
 pub struct Render {
     document: Document,
     fonts: FontSet,
+    output: Output,
     stage: Stage,
 }
 
@@ -32,12 +40,13 @@ enum Stage {
 }
 
 impl Render {
-    pub fn new(mut document: Document, fonts_dir: &Path) -> Result<Render, Error> {
+    pub fn new(mut document: Document, fonts_dir: &Path, output: Output) -> Result<Render, Error> {
         sanitize_pages(&mut document);
         let fonts = FontSet::load(fonts_dir)?;
         Ok(Render {
             document,
             fonts,
+            output,
             stage: Stage::Emit,
         })
     }
@@ -52,13 +61,19 @@ impl Render {
                 self.stage = Stage::Export(layout(emitted, self.fonts.clone())?);
                 Ok(None)
             }
-            Stage::Export(paged) => self.export(&paged).map(Some),
+            Stage::Export(paged) => match self.output {
+                Output::Pdf => self.export(&paged).map(Some),
+                Output::Png { page, scale } => match paged.pages().get(page) {
+                    Some(found) => raster::png(found, scale).map(Some),
+                    None => Err(missing_page(page, paged.pages().len())),
+                },
+            },
             Stage::Chunked(mut chunked) => {
-                let pdf = chunked.step(&self.document, &self.fonts)?;
-                if pdf.is_none() {
+                let output = chunked.step(&self.document, &self.fonts, self.output)?;
+                if output.is_none() {
                     self.stage = Stage::Chunked(chunked);
                 }
-                Ok(pdf)
+                Ok(output)
             }
             Stage::Finished => Err(Error::new("the conversion has already finished")),
         }
@@ -118,6 +133,11 @@ fn layout(emitted: emit::Emitted, fonts: FontSet) -> Result<PagedDocument, Error
 
 fn export(paged: &PagedDocument, options: &PdfOptions) -> Result<Vec<u8>, Error> {
     typst_pdf::pdf(paged, options).map_err(|errors| Error::new(format!("pdf export failed: {}", diagnostics(&errors))))
+}
+
+fn missing_page(page: usize, count: usize) -> Error {
+    let pages = if count == 1 { "page" } else { "pages" };
+    Error::new(format!("page {page} is out of range: the document has {count} {pages}, counted from 0"))
 }
 
 fn diagnostics(errors: &[SourceDiagnostic]) -> String {
