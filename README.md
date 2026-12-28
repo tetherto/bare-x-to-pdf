@@ -1,5 +1,8 @@
 # bare-x-to-pdf
 
+> [!WARNING]
+> Note that this an experimental module, not ready for production use. There is likely bugs or other issues.
+
 Convert office documents to PDF for [Bare](https://github.com/holepunchto/bare).
 A native addon with a Rust engine that lays pages out with
 [Typst](https://typst.app).
