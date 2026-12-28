@@ -1,27 +1,134 @@
 use crate::error::Error;
 use crate::limits::MAX_PREVIEW_PIXELS;
+use image::imageops::FilterType;
+use image::RgbaImage;
 use std::io::Write;
+use typst::layout::{Frame, FrameItem, FrameKind, Size, Transform};
 use typst::utils::Scalar;
+use typst::visualize::{Paint, RelativeTo};
 use typst_layout::Page;
 use typst_render::RenderOptions;
 
+const SMALLEST_TILE_PIXELS: f64 = 0.75;
+
 pub fn png(page: &Page, scale: f64) -> Result<Vec<u8>, Error> {
+    let megapixels = |pixels: f64| (pixels / 1_000_000.0).ceil();
+    let limit = MAX_PREVIEW_PIXELS as f64;
+
     let size = page.frame.size();
     let width = side(size.x.to_pt(), scale);
     let height = side(size.y.to_pt(), scale);
-    if width * height > MAX_PREVIEW_PIXELS as f64 {
+    if width * height > limit {
         return Err(Error::limit(format!(
             "the preview would be {width} by {height} pixels, more than the {} megapixel limit: use a smaller scale",
-            MAX_PREVIEW_PIXELS / 1_000_000
+            megapixels(limit)
+        )));
+    }
+
+    let survey = Survey::of(page);
+    let drawn = scale.max(SMALLEST_TILE_PIXELS / survey.smallest_tile);
+    let needed = side(size.x.to_pt(), drawn) * side(size.y.to_pt(), drawn) + survey.pixels(drawn);
+    if !(needed <= limit) {
+        let advice = if drawn > scale { "" } else { ": use a smaller scale" };
+        return Err(Error::limit(format!(
+            "the page with its pictures and fills takes {} megapixels to draw, more than the {} megapixel limit{advice}",
+            megapixels(needed),
+            megapixels(limit)
         )));
     }
 
     let options = RenderOptions {
-        pixel_per_pt: Scalar::new(scale),
+        pixel_per_pt: Scalar::new(drawn),
         render_bleed: false,
     };
     let pixmap = typst_render::render(page, &options);
+    if drawn > scale {
+        let drawing = RgbaImage::from_raw(pixmap.width(), pixmap.height(), pixmap.take()).ok_or_else(|| Error::new("the page could not be drawn"))?;
+        let shrunk = image::imageops::resize(&drawing, width as u32, height as u32, FilterType::Triangle);
+        return encode(shrunk.as_raw(), shrunk.width(), shrunk.height());
+    }
     encode(pixmap.data(), pixmap.width(), pixmap.height())
+}
+
+struct Survey {
+    smallest_tile: f64,
+    textures: Vec<(f64, f64)>,
+}
+
+impl Survey {
+    fn of(page: &Page) -> Survey {
+        let mut survey = Survey {
+            smallest_tile: f64::INFINITY,
+            textures: Vec::new(),
+        };
+        let size = page.frame.size();
+        if let Some(fill) = page.fill_or_white() {
+            survey.paint(&fill, size, size, false);
+        }
+        survey.frame(&page.frame, Transform::identity(), size);
+        survey
+    }
+
+    fn pixels(&self, scale: f64) -> f64 {
+        let side = |points: f64| (points.abs() * scale).ceil().max(scale.ceil());
+        self.textures.iter().map(|(width, height)| side(*width) * side(*height)).sum()
+    }
+
+    fn frame(&mut self, frame: &Frame, transform: Transform, container: Size) {
+        for (_, item) in frame.items() {
+            match item {
+                FrameItem::Group(group) => {
+                    let inner = match group.frame.kind() {
+                        FrameKind::Soft => container,
+                        FrameKind::Hard => group.frame.size(),
+                    };
+                    self.frame(&group.frame, transform.pre_concat(group.transform), inner);
+                }
+                FrameItem::Text(text) => {
+                    self.paint(&text.fill, Size::zero(), container, true);
+                    if let Some(stroke) = &text.stroke {
+                        self.paint(&stroke.paint, Size::zero(), container, true);
+                    }
+                }
+                FrameItem::Shape(shape, _) => {
+                    if let Some(fill) = &shape.fill {
+                        self.paint(fill, shape.bbox(false).size(), container, false);
+                    }
+                    if let Some(stroke) = &shape.stroke {
+                        self.paint(&stroke.paint, shape.bbox(true).size(), container, false);
+                    }
+                }
+                FrameItem::Image(image, size, _) => {
+                    let aspect = image.width() / image.height();
+                    let stretch = transform.sx.get().hypot(transform.kx.get()).max(transform.sx.get().hypot(transform.ky.get()));
+                    let width = stretch * size.x.to_pt().max(aspect * size.y.to_pt());
+                    self.textures.push((width, width / aspect));
+                }
+                FrameItem::Link(..) | FrameItem::Tag(..) => {}
+            }
+        }
+    }
+
+    fn paint(&mut self, paint: &Paint, item: Size, container: Size, on_text: bool) {
+        match paint {
+            Paint::Solid(_) => {}
+            Paint::Gradient(gradient) => {
+                let size = match gradient.unwrap_relative(on_text) {
+                    RelativeTo::Self_ => item,
+                    RelativeTo::Parent => container,
+                };
+                self.textures.push((size.x.to_pt(), size.y.to_pt()));
+            }
+            Paint::Tiling(tiling) => {
+                let tile = tiling.size() + tiling.spacing();
+                for side in [tile.x.to_pt(), tile.y.to_pt()] {
+                    self.smallest_tile = if side > 0.0 { self.smallest_tile.min(side) } else { 0.0 };
+                }
+                self.textures.push((tile.x.to_pt(), tile.y.to_pt()));
+                self.frame(tiling.frame(), Transform::identity(), tiling.size());
+            }
+        }
+    }
 }
 
 fn side(points: f64, scale: f64) -> f64 {

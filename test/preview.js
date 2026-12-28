@@ -69,6 +69,18 @@ test('scale sets the pixels per point', async (t) => {
   t.is(quarter.height, 101)
 })
 
+test('a small scale still draws a page with pattern fills', async (t) => {
+  const odt = corpus('lo-framebackgrounds.odt')
+  for (const [scale, width, height] of [
+    [1, 595, 842],
+    [0.15, 89, 126],
+    [0.05, 30, 42]
+  ]) {
+    const png = inspect(await converter.preview(odt, { scale }))
+    t.alike(png, { isPng: true, width, height, bitDepth: 8, colorType: RGB }, `scale ${scale}`)
+  }
+})
+
 test('previews every family of document', async (t) => {
   const inputs = [
     [fixture('minimal-table-unicode.docx'), {}],

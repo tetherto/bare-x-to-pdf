@@ -174,7 +174,9 @@ file:
 - A document whose content needs more than 64 MB of Typst source to lay out, about 8,000
   pages of dense text.
 - A spreadsheet that would print more than 30,000 cells.
-- A preview of more than 50 megapixels. Ask for a smaller `scale`.
+- A preview that takes more than 50 megapixels to draw, counting the page image and every
+  picture, gradient and pattern fill on the page at the size it is drawn. Ask for a smaller
+  `scale`.
 
 Clamped:
 

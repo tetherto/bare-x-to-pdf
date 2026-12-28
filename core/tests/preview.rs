@@ -141,3 +141,46 @@ fn a_format_that_cannot_be_read_is_refused() {
     let error = Job::preview(&b"%PDF"[..], "pdf", &FIRST, &options()).err().unwrap();
     assert_eq!(error.message(), "conversion from pdf to png is not supported");
 }
+
+fn hostile(name: &str) -> Vec<u8> {
+    fixture(&format!("hostile/{name}"))
+}
+
+fn corpus(name: &str) -> Vec<u8> {
+    std::fs::read(root().join("bench/corpus").join(name)).unwrap()
+}
+
+#[test]
+fn a_tiled_fill_survives_a_scale_that_rounds_its_tile_to_nothing() {
+    let input = corpus("lo-framebackgrounds.odt");
+    let full = Image::decode(&preview(&input, "odt", &FIRST, &options()).unwrap());
+    assert_eq!((full.width, full.height), (595, 842));
+    for (scale, size) in [(0.15, (89, 126)), (0.1, (60, 84)), (0.05, (30, 42))] {
+        let image = Image::decode(&preview(&input, "odt", &Preview { page: 0, scale }, &options()).unwrap());
+        assert_eq!((image.width, image.height), size, "scale {scale}");
+        assert!(image.rgb.chunks_exact(3).any(|pixel| pixel != [255, 255, 255]), "scale {scale} is blank");
+    }
+
+    let tiny = hostile("hatch-distance-tiny.fodt");
+    let image = Image::decode(&preview(&tiny, "fodt", &Preview { page: 0, scale: 0.1 }, &options()).unwrap());
+    assert_eq!((image.width, image.height), (61, 79));
+}
+
+#[test]
+fn fills_and_pictures_larger_than_the_pixel_limit_are_refused() {
+    for name in ["picture-stretched-huge.fodt", "gradient-frame-huge.fodt", "hatch-distance-huge.fodt"] {
+        let error = preview(&hostile(name), "fodt", &FIRST, &options()).unwrap_err();
+        assert!(error.is_limit(), "{name}: {}", error.message());
+        assert!(error.message().starts_with("the page with its pictures and fills takes "), "{name}: {}", error.message());
+        assert!(error.message().ends_with("use a smaller scale"), "{name}: {}", error.message());
+    }
+    let many = preview(&hostile("pictures-stretched-many.fodp"), "fodp", &FIRST, &options()).unwrap_err();
+    assert!(many.is_limit(), "{}", many.message());
+    assert!(many.message().contains("251 megapixels"), "{}", many.message());
+    assert!(preview(&hostile("pictures-stretched-many.fodp"), "fodp", &Preview { page: 0, scale: 0.1 }, &options()).is_ok());
+
+    for (name, scale) in [("picture-stretched-huge.fodt", 0.1), ("gradient-frame-huge.fodt", 0.1), ("hatch-distance-huge.fodt", 0.01)] {
+        let image = Image::decode(&preview(&hostile(name), "fodt", &Preview { page: 0, scale }, &options()).unwrap());
+        assert_eq!(image.width, (612.0 * scale).round() as u32, "{name}");
+    }
+}

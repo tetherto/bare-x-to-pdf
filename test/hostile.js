@@ -22,6 +22,13 @@ const REJECTED = {
   'ods-repeated-cells.ods': /too large/
 }
 
+const PREVIEW_REJECTED = {
+  'gradient-frame-huge.fodt': /pictures and fills/,
+  'hatch-distance-huge.fodt': /pictures and fills/,
+  'picture-stretched-huge.fodt': /pictures and fills/,
+  'pictures-stretched-many.fodp': /pictures and fills/
+}
+
 const cases = fs
   .readdirSync(dir)
   .filter((name) => !name.startsWith('detect-'))
@@ -42,6 +49,24 @@ for (const name of cases) {
     } else {
       const pdf = await pending
       t.is(pdf.subarray(0, 5).toString(), '%PDF-')
+    }
+  })
+
+  test(`hostile input ${name} previews or fails cleanly`, async (t) => {
+    const from = name.endsWith('.md') ? 'md' : undefined
+    for (const scale of [1, 0.1]) {
+      const expected = REJECTED[name] || (scale === 1 && PREVIEW_REJECTED[name])
+      const outcome = await converter.preview(hostile(name), { from, scale }).then(
+        (png) => png,
+        (err) => err
+      )
+      if (Buffer.isBuffer(outcome)) {
+        t.absent(expected, `scale ${scale}: drawn`)
+        t.is(outcome.toString('latin1', 1, 4), 'PNG')
+      } else {
+        t.is(outcome.code, 'LIMIT', `scale ${scale}: ${outcome.message}`)
+        if (expected) t.ok(expected.test(outcome.message), outcome.message)
+      }
     }
   })
 }

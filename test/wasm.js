@@ -178,6 +178,36 @@ test('a wasm preview job draws the page the native build draws', { skip }, (t) =
   t.ok(again.equals(png), 'the instance previews afterwards')
 })
 
+test('a wasm preview of hostile input draws or fails without a trap', { skip }, (t) => {
+  const binding = load()
+  const inputs = [
+    ...fs
+      .readdirSync(hostile)
+      .filter((n) => !n.startsWith('detect-'))
+      .map((n) => path.join(hostile, n)),
+    path.join(__dirname, '..', 'bench', 'corpus', 'lo-framebackgrounds.odt')
+  ].sort()
+
+  for (const file of inputs) {
+    const label = path.basename(file)
+    const input = fs.readFileSync(file)
+    const from = path.extname(file).slice(1).toLowerCase()
+    for (const scale of [1, 0.1]) {
+      let outcome
+      try {
+        outcome = finish(binding, binding.createPreviewJob(input, from, '/fonts', 0, scale))
+      } catch (err) {
+        outcome = err
+      }
+      if (Buffer.isBuffer(outcome)) t.is(outcome.toString('latin1', 1, 4), 'PNG', label)
+      else t.is(outcome.name, 'Error', `${label} at ${scale}: ${outcome.message}`)
+    }
+  }
+
+  const png = finish(binding, binding.createPreviewJob(markdown, 'md', '/fonts', 0, 1))
+  t.is(png.toString('latin1', 1, 4), 'PNG', 'the instance previews afterwards')
+})
+
 function withPrebuild(fn) {
   const dir = path.join(__dirname, '..', 'prebuilds', 'wasi-wasm32')
   const file = path.join(dir, 'bare-x-to-pdf.wasm')
