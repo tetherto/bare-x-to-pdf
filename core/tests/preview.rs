@@ -1,7 +1,7 @@
-use simple_converter_core::{preview, Job, Options, Preview};
+use simple_converter_core::{preview, Job, Options, Preview, PreviewFormat};
 use std::path::{Path, PathBuf};
 
-const FIRST: Preview = Preview { page: 0, scale: 1.0 };
+const FIRST: Preview = Preview { page: 0, scale: 1.0, format: PreviewFormat::Png };
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
@@ -73,24 +73,41 @@ fn the_first_page_is_drawn_at_72_pixels_per_inch() {
 
 #[test]
 fn scale_multiplies_the_pixel_size() {
-    let double = Preview { page: 0, scale: 2.0 };
+    let double = Preview { page: 0, scale: 2.0, format: PreviewFormat::Png };
     let image = Image::decode(&preview(&fixture("sdk-sample.docx"), "docx", &double, &options()).unwrap());
     assert_eq!((image.width, image.height), (1224, 1584));
 
-    let third = Preview { page: 0, scale: 1.0 / 3.0 };
+    let third = Preview { page: 0, scale: 1.0 / 3.0, format: PreviewFormat::Png };
     let image = Image::decode(&preview(&fixture("sdk-sample.docx"), "docx", &third, &options()).unwrap());
     assert_eq!((image.width, image.height), (204, 264));
+}
+
+#[test]
+fn raw_pixels_match_the_png() {
+    let input = fixture("sdk-sample.docx");
+    let image = Image::decode(&preview(&input, "docx", &FIRST, &options()).unwrap());
+    let raw = preview(&input, "docx", &Preview { page: 0, scale: 1.0, format: PreviewFormat::Rgba }, &options()).unwrap();
+    let (pixels, size) = raw.split_at(raw.len() - 8);
+    assert_eq!(size, [612u32.to_le_bytes(), 792u32.to_le_bytes()].concat());
+    assert_eq!(pixels.len(), 612 * 792 * 4);
+    assert!(pixels.chunks_exact(4).all(|pixel| pixel[3] == 255));
+    let rgb: Vec<u8> = pixels.chunks_exact(4).flat_map(|pixel| [pixel[0], pixel[1], pixel[2]]).collect();
+    assert_eq!(rgb, image.rgb);
+
+    let small = preview(&corpus("lo-framebackgrounds.odt"), "odt", &Preview { page: 0, scale: 0.1, format: PreviewFormat::Rgba }, &options()).unwrap();
+    assert_eq!(small.len(), 60 * 84 * 4 + 8);
+    assert_eq!(small[small.len() - 8..], [60u32.to_le_bytes(), 84u32.to_le_bytes()].concat());
 }
 
 #[test]
 fn any_page_can_be_asked_for() {
     let input = fixture("chunked-no-cut.docx");
     let first = preview(&input, "docx", &FIRST, &options()).unwrap();
-    let last = preview(&input, "docx", &Preview { page: 35, scale: 1.0 }, &options()).unwrap();
+    let last = preview(&input, "docx", &Preview { page: 35, scale: 1.0, format: PreviewFormat::Png }, &options()).unwrap();
     assert_ne!(first, last);
     assert!(Image::decode(&last).ink() > 0);
 
-    let error = preview(&input, "docx", &Preview { page: 36, scale: 1.0 }, &options()).unwrap_err();
+    let error = preview(&input, "docx", &Preview { page: 36, scale: 1.0, format: PreviewFormat::Png }, &options()).unwrap_err();
     assert_eq!(error.message(), "page 36 is out of range: the document has 36 pages, counted from 0");
     assert!(!error.is_limit());
 }
@@ -104,12 +121,12 @@ fn a_long_document_stops_at_the_chunk_that_holds_the_page() {
     assert_eq!(early, 3);
     assert!(Image::decode(&first).ink() > 1000);
 
-    let (late, page) = steps(Job::preview(&input[..], "md", &Preview { page: 400, scale: 1.0 }, &options()).unwrap());
+    let (late, page) = steps(Job::preview(&input[..], "md", &Preview { page: 400, scale: 1.0, format: PreviewFormat::Png }, &options()).unwrap());
     assert!(late > early && late < all, "{late} steps of {all}");
     assert_ne!(page, first);
     assert!(Image::decode(&page).ink() > 1000);
 
-    let mut job = Job::preview(&input[..], "md", &Preview { page: 100_000, scale: 1.0 }, &options()).unwrap();
+    let mut job = Job::preview(&input[..], "md", &Preview { page: 100_000, scale: 1.0, format: PreviewFormat::Png }, &options()).unwrap();
     let error = loop {
         match job.step() {
             Ok(None) => continue,
@@ -122,7 +139,7 @@ fn a_long_document_stops_at_the_chunk_that_holds_the_page() {
 
 #[test]
 fn an_image_past_the_pixel_limit_is_refused() {
-    let huge = Preview { page: 0, scale: 20.0 };
+    let huge = Preview { page: 0, scale: 20.0, format: PreviewFormat::Png };
     let error = preview(&fixture("sdk-sample.docx"), "docx", &huge, &options()).unwrap_err();
     assert!(error.is_limit());
     assert!(error.message().contains("12240 by 15840 pixels"), "{}", error.message());
@@ -131,7 +148,7 @@ fn an_image_past_the_pixel_limit_is_refused() {
 #[test]
 fn a_scale_that_is_not_positive_is_refused() {
     for scale in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-        let error = Job::preview(&b"# Title"[..], "md", &Preview { page: 0, scale }, &options()).err().unwrap();
+        let error = Job::preview(&b"# Title"[..], "md", &Preview { page: 0, scale, format: PreviewFormat::Png }, &options()).err().unwrap();
         assert_eq!(error.message(), "scale must be a positive number");
     }
 }
@@ -156,13 +173,13 @@ fn a_tiled_fill_survives_a_scale_that_rounds_its_tile_to_nothing() {
     let full = Image::decode(&preview(&input, "odt", &FIRST, &options()).unwrap());
     assert_eq!((full.width, full.height), (595, 842));
     for (scale, size) in [(0.15, (89, 126)), (0.1, (60, 84)), (0.05, (30, 42))] {
-        let image = Image::decode(&preview(&input, "odt", &Preview { page: 0, scale }, &options()).unwrap());
+        let image = Image::decode(&preview(&input, "odt", &Preview { page: 0, scale, format: PreviewFormat::Png }, &options()).unwrap());
         assert_eq!((image.width, image.height), size, "scale {scale}");
         assert!(image.rgb.chunks_exact(3).any(|pixel| pixel != [255, 255, 255]), "scale {scale} is blank");
     }
 
     let tiny = hostile("hatch-distance-tiny.fodt");
-    let image = Image::decode(&preview(&tiny, "fodt", &Preview { page: 0, scale: 0.1 }, &options()).unwrap());
+    let image = Image::decode(&preview(&tiny, "fodt", &Preview { page: 0, scale: 0.1, format: PreviewFormat::Png }, &options()).unwrap());
     assert_eq!((image.width, image.height), (61, 79));
 }
 
@@ -177,10 +194,10 @@ fn fills_and_pictures_larger_than_the_pixel_limit_are_refused() {
     let many = preview(&hostile("pictures-stretched-many.fodp"), "fodp", &FIRST, &options()).unwrap_err();
     assert!(many.is_limit(), "{}", many.message());
     assert!(many.message().contains("251 megapixels"), "{}", many.message());
-    assert!(preview(&hostile("pictures-stretched-many.fodp"), "fodp", &Preview { page: 0, scale: 0.1 }, &options()).is_ok());
+    assert!(preview(&hostile("pictures-stretched-many.fodp"), "fodp", &Preview { page: 0, scale: 0.1, format: PreviewFormat::Png }, &options()).is_ok());
 
     for (name, scale) in [("picture-stretched-huge.fodt", 0.1), ("gradient-frame-huge.fodt", 0.1), ("hatch-distance-huge.fodt", 0.01)] {
-        let image = Image::decode(&preview(&hostile(name), "fodt", &Preview { page: 0, scale }, &options()).unwrap());
+        let image = Image::decode(&preview(&hostile(name), "fodt", &Preview { page: 0, scale, format: PreviewFormat::Png }, &options()).unwrap());
         assert_eq!(image.width, (612.0 * scale).round() as u32, "{name}");
     }
 }

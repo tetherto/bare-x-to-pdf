@@ -41,10 +41,10 @@ impl ChunkedRender {
         if self.paginate.finished() {
             return match output {
                 Output::Pdf => merge::merge(&self.pdfs).map(Some),
-                Output::Png { page, .. } => Err(missing_page(page, self.pages)),
+                Output::Image(preview) => Err(missing_page(preview.page, self.pages)),
             };
         }
-        let mut png = None;
+        let mut image = None;
         if let Some((paged, keep)) = self.paginate.step(doc, fonts)? {
             match output {
                 Output::Pdf => {
@@ -55,16 +55,16 @@ impl ChunkedRender {
                     };
                     self.pdfs.push(export(&paged, &options)?);
                 }
-                Output::Png { page, scale } => {
-                    if let Some(found) = page.checked_sub(self.pages).filter(|index| *index < keep) {
-                        png = Some(raster::png(&paged.pages()[found], scale)?);
+                Output::Image(preview) => {
+                    if let Some(found) = preview.page.checked_sub(self.pages).filter(|index| *index < keep) {
+                        image = Some(raster::draw(&paged.pages()[found], &preview)?);
                     }
                 }
             }
             self.pages += keep;
         }
         typst::comemo::evict(0);
-        Ok(png)
+        Ok(image)
     }
 }
 

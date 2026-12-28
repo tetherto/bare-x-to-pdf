@@ -11,6 +11,7 @@ pub mod world;
 
 use crate::error::Error;
 use crate::model::Document;
+use crate::Preview;
 use fonts::FontSet;
 use std::path::Path;
 use typst::diag::SourceDiagnostic;
@@ -21,7 +22,7 @@ use world::ConverterWorld;
 #[derive(Clone, Copy)]
 pub enum Output {
     Pdf,
-    Png { page: usize, scale: f64 },
+    Image(Preview),
 }
 
 pub struct Render {
@@ -63,9 +64,9 @@ impl Render {
             }
             Stage::Export(paged) => match self.output {
                 Output::Pdf => self.export(&paged).map(Some),
-                Output::Png { page, scale } => match paged.pages().get(page) {
-                    Some(found) => raster::png(found, scale).map(Some),
-                    None => Err(missing_page(page, paged.pages().len())),
+                Output::Image(preview) => match paged.pages().get(preview.page) {
+                    Some(found) => raster::draw(found, &preview).map(Some),
+                    None => Err(missing_page(preview.page, paged.pages().len())),
                 },
             },
             Stage::Chunked(mut chunked) => {

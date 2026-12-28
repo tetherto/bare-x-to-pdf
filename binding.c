@@ -152,33 +152,35 @@ simple_converter__job_init(js_env_t *env, js_callback_info_t *info, simple_conve
 }
 
 static bool
-simple_converter__preview_init(js_env_t *env, js_callback_info_t *info, simple_converter_job_t *job, uint32_t *page, double *scale) {
+simple_converter__preview_init(js_env_t *env, js_callback_info_t *info, simple_converter_job_t *job, uint32_t *page, double *scale, uint32_t *format) {
   int err;
 
   memset(job, 0, sizeof(*job));
 
-  size_t argc = 5;
-  js_value_t *argv[5];
+  size_t argc = 6;
+  js_value_t *argv[6];
 
   err = js_get_callback_info(env, info, &argc, argv, NULL, NULL);
   assert(err == 0);
 
-  if (argc < 5) {
-    err = js_throw_error(env, NULL, "preview expects (bytes, from, fontsDir, page, scale)");
+  if (argc < 6) {
+    err = js_throw_error(env, NULL, "preview expects (bytes, from, fontsDir, page, scale, format)");
     assert(err == 0);
     return false;
   }
 
   if (!simple_converter__input(env, argv[0], job)) return false;
 
-  bool is_page, is_scale;
+  bool is_page, is_scale, is_format;
   err = js_is_number(env, argv[3], &is_page);
   assert(err == 0);
   err = js_is_number(env, argv[4], &is_scale);
   assert(err == 0);
+  err = js_is_number(env, argv[5], &is_format);
+  assert(err == 0);
 
-  if (!is_page || !is_scale) {
-    err = js_throw_error(env, NULL, "page and scale must be numbers");
+  if (!is_page || !is_scale || !is_format) {
+    err = js_throw_error(env, NULL, "page, scale and format must be numbers");
     assert(err == 0);
     return false;
   }
@@ -186,6 +188,8 @@ simple_converter__preview_init(js_env_t *env, js_callback_info_t *info, simple_c
   err = js_get_value_uint32(env, argv[3], page);
   assert(err == 0);
   err = js_get_value_double(env, argv[4], scale);
+  assert(err == 0);
+  err = js_get_value_uint32(env, argv[5], format);
   assert(err == 0);
 
   bool ok = simple_converter__string(env, argv[1], &job->from) &&
@@ -304,7 +308,7 @@ simple_converter__free_job(simple_converter_handle_t *handle) {
 }
 
 static js_value_t *
-simple_converter__create(js_env_t *env, simple_converter_job_t *args, const uint32_t *page, double scale) {
+simple_converter__create(js_env_t *env, simple_converter_job_t *args, const uint32_t *page, double scale, uint32_t format) {
   int err;
 
   js_value_t *result = NULL;
@@ -318,7 +322,7 @@ simple_converter__create(js_env_t *env, simple_converter_job_t *args, const uint
     if (page == NULL) {
       status = sc_job_create(args->input, args->input_len, args->from, args->to, args->fonts_dir, &handle->job, &args->error);
     } else {
-      status = sc_preview_job_create(args->input, args->input_len, args->from, args->fonts_dir, *page, scale, &handle->job, &args->error);
+      status = sc_preview_job_create(args->input, args->input_len, args->from, args->fonts_dir, *page, scale, format, &handle->job, &args->error);
     }
 
     if (status == SC_STATUS_OK) {
@@ -348,7 +352,7 @@ simple_converter_create_job(js_env_t *env, js_callback_info_t *info) {
   simple_converter_job_t args;
   if (!simple_converter__job_init(env, info, &args)) return NULL;
 
-  return simple_converter__create(env, &args, NULL, 0);
+  return simple_converter__create(env, &args, NULL, 0, 0);
 }
 
 static js_value_t *
@@ -356,9 +360,10 @@ simple_converter_create_preview_job(js_env_t *env, js_callback_info_t *info) {
   simple_converter_job_t args;
   uint32_t page;
   double scale;
-  if (!simple_converter__preview_init(env, info, &args, &page, &scale)) return NULL;
+  uint32_t format;
+  if (!simple_converter__preview_init(env, info, &args, &page, &scale, &format)) return NULL;
 
-  return simple_converter__create(env, &args, &page, scale);
+  return simple_converter__create(env, &args, &page, scale, format);
 }
 
 static simple_converter_handle_t *

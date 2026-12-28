@@ -165,16 +165,27 @@ test('a wasm preview job draws the page the native build draws', { skip }, (t) =
   const binding = load()
   const docx = fs.readFileSync(path.join(fixtures, 'chunked-no-cut.docx'))
 
-  const png = finish(binding, binding.createPreviewJob(docx, 'docx', '/fonts', 1, 2))
-  const expected = finish(native, native.createPreviewJob(docx, 'docx', converter.FONTS_DIR, 1, 2))
+  const png = finish(binding, binding.createPreviewJob(docx, 'docx', '/fonts', 1, 2, 0))
+  const expected = finish(
+    native,
+    native.createPreviewJob(docx, 'docx', converter.FONTS_DIR, 1, 2, 0)
+  )
   t.is(png.toString('latin1', 1, 4), 'PNG')
   t.ok(png.subarray(0, 33).equals(expected.subarray(0, 33)), 'the same header and size')
 
-  const job = binding.createPreviewJob(docx, 'docx', '/fonts', 1000, 1)
+  const job = binding.createPreviewJob(docx, 'docx', '/fonts', 1000, 1, 0)
   t.exception(() => finish(binding, job), /out of range/)
-  t.exception.all(() => binding.createPreviewJob(docx, 'docx', '/fonts', '1', 1), /numbers/)
+  t.exception.all(() => binding.createPreviewJob(docx, 'docx', '/fonts', '1', 1, 0), /numbers/)
+  t.exception.all(() => binding.createPreviewJob(docx, 'docx', '/fonts', 1, 1), /expects/)
+  t.exception(() => binding.createPreviewJob(docx, 'docx', '/fonts', 1, 1, 7), /not known/)
 
-  const again = finish(binding, binding.createPreviewJob(docx, 'docx', '/fonts', 1, 2))
+  const raw = finish(binding, binding.createPreviewJob(docx, 'docx', '/fonts', 1, 2, 1))
+  const size = raw.subarray(raw.length - 8)
+  t.is(size.readUInt32LE(0), png.readUInt32BE(16), 'raw pixels carry the width')
+  t.is(size.readUInt32LE(4), png.readUInt32BE(20), 'and the height')
+  t.is(raw.length, size.readUInt32LE(0) * size.readUInt32LE(4) * 4 + 8)
+
+  const again = finish(binding, binding.createPreviewJob(docx, 'docx', '/fonts', 1, 2, 0))
   t.ok(again.equals(png), 'the instance previews afterwards')
 })
 
@@ -195,7 +206,7 @@ test('a wasm preview of hostile input draws or fails without a trap', { skip }, 
     for (const scale of [1, 0.1]) {
       let outcome
       try {
-        outcome = finish(binding, binding.createPreviewJob(input, from, '/fonts', 0, scale))
+        outcome = finish(binding, binding.createPreviewJob(input, from, '/fonts', 0, scale, 0))
       } catch (err) {
         outcome = err
       }
@@ -204,7 +215,7 @@ test('a wasm preview of hostile input draws or fails without a trap', { skip }, 
     }
   }
 
-  const png = finish(binding, binding.createPreviewJob(markdown, 'md', '/fonts', 0, 1))
+  const png = finish(binding, binding.createPreviewJob(markdown, 'md', '/fonts', 0, 1, 0))
   t.is(png.toString('latin1', 1, 4), 'PNG', 'the instance previews afterwards')
 })
 

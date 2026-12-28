@@ -40,12 +40,38 @@ export interface PreviewOptions {
   fontsDir?: string
   page?: number
   scale?: number
+  format?: 'png' | 'rgba' | null
   signal?: { readonly aborted: boolean; readonly reason?: unknown } | null
 }
 
-export function preview(input: Uint8Array | ArrayBuffer, opts?: PreviewOptions): Promise<Buffer>
+export interface Pixels {
+  width: number
+  height: number
+  data: Buffer
+}
 
-export function previewSync(input: Uint8Array | ArrayBuffer, opts?: PreviewOptions): Buffer
+export function preview(
+  input: Uint8Array | ArrayBuffer,
+  opts: PreviewOptions & { format: 'rgba' }
+): Promise<Pixels>
+export function preview(
+  input: Uint8Array | ArrayBuffer,
+  opts?: PreviewOptions & { format?: 'png' | null }
+): Promise<Buffer>
+export function preview(
+  input: Uint8Array | ArrayBuffer,
+  opts: PreviewOptions
+): Promise<Buffer | Pixels>
+
+export function previewSync(
+  input: Uint8Array | ArrayBuffer,
+  opts: PreviewOptions & { format: 'rgba' }
+): Pixels
+export function previewSync(
+  input: Uint8Array | ArrayBuffer,
+  opts?: PreviewOptions & { format?: 'png' | null }
+): Buffer
+export function previewSync(input: Uint8Array | ArrayBuffer, opts: PreviewOptions): Buffer | Pixels
 
 export function detect(input: Uint8Array | ArrayBuffer): Format | null
 

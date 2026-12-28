@@ -90,11 +90,13 @@ Input is a `Uint8Array` or `ArrayBuffer` and the result is a `Buffer`. `convert(
 the libuv thread pool and does not block the JavaScript thread; `convertSync()` runs on the
 calling thread.
 
-For a thumbnail or a page image, `preview()` draws one page as a PNG without writing a PDF:
+For a thumbnail or a page image, `preview()` draws one page as a PNG without writing a PDF,
+or hands back the raw pixels to encode some other way:
 
 ```js
 const firstPage = await converter.preview(docxBytes)
 const thirdPageSharp = await converter.preview(docxBytes, { page: 2, scale: 2 })
+const { width, height, data } = await converter.preview(docxBytes, { format: 'rgba' })
 ```
 
 ## API
@@ -118,7 +120,7 @@ errors reject the promise.
 Convert `input` on the calling thread and return a `Buffer`. Takes the same options as
 `convert()`.
 
-### `const png = await preview(input[, options])`
+### `const image = await preview(input[, options])`
 
 Draw one page of `input` off the JavaScript thread and resolve with a `Buffer` holding a PNG
 image, 8-bit RGB on white paper. The page is laid out exactly as `convert()` lays it out for
@@ -129,16 +131,21 @@ the PDF. Invalid options and conversion errors reject the promise.
 - `options.scale` — pixels per point. `1` when omitted, which is 72 pixels per inch and
   612 × 792 pixels for a Letter page; `2` doubles each side. Values below `1` make smaller
   images.
+- `options.format` — `'png'` when omitted. With `'rgba'` the result is `{ width, height, data }`
+  instead: `data` is a `Buffer` of `width * height * 4` bytes, one red, green, blue and alpha
+  byte per pixel in rows from the top. The page is drawn on white paper, so every pixel is
+  opaque. This is the shape [`bare-media`](https://github.com/holepunchto/bare-media) encodes
+  to JPEG, WebP and other formats, and it skips the PNG encoding.
 - `options.from`, `options.fontsDir` and `options.signal` — as for `convert()`.
 
 The document is laid out to find the page, and no PDF is written. A
 [long document](#long-documents) is laid out only as far as the chunk that holds the page,
 unless it prints a page total, which needs every page counted first.
 
-### `const png = previewSync(input[, options])`
+### `const image = previewSync(input[, options])`
 
-Draw one page of `input` on the calling thread and return the PNG `Buffer`. Takes the same
-options as `preview()`.
+Draw one page of `input` on the calling thread and return what `preview()` resolves with.
+Takes the same options.
 
 ### `detect(input)`
 

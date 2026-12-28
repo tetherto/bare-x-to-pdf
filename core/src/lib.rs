@@ -30,9 +30,17 @@ pub struct Options<'a> {
     pub fonts_dir: &'a Path,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PreviewFormat {
+    Png,
+    Rgba,
+}
+
+#[derive(Clone, Copy)]
 pub struct Preview {
     pub page: usize,
     pub scale: f64,
+    pub format: PreviewFormat,
 }
 
 pub fn convert(input: &[u8], from: &str, to: &str, options: &Options) -> Result<Vec<u8>, Error> {
@@ -68,11 +76,11 @@ impl<'a> Job<'a> {
         if !(preview.scale.is_finite() && preview.scale > 0.0) {
             return Err(Error::new("scale must be a positive number"));
         }
-        let output = Output::Png {
-            page: preview.page,
-            scale: preview.scale,
+        let to = match preview.format {
+            PreviewFormat::Png => "png",
+            PreviewFormat::Rgba => "rgba",
         };
-        Job::start(input.into(), from, "png", Some(output), options)
+        Job::start(input.into(), from, to, Some(Output::Image(*preview)), options)
     }
 
     fn start(input: Cow<'a, [u8]>, from: &str, to: &str, output: Option<Output>, options: &Options) -> Result<Job<'a>, Error> {
@@ -254,6 +262,9 @@ const STATUS_INVALID: i32 = 3;
 const STATUS_LIMIT: i32 = 4;
 const STATUS_PENDING: i32 = 5;
 
+const PREVIEW_PNG: u32 = 0;
+const PREVIEW_RGBA: u32 = 1;
+
 unsafe fn guarded<T>(error: *mut Buffer, run: impl FnOnce() -> Result<T, Error>) -> Result<T, i32> {
     static QUIET_PANICS: std::sync::Once = std::sync::Once::new();
     QUIET_PANICS.call_once(|| panic::set_hook(Box::new(|_| {})));
@@ -371,6 +382,7 @@ pub unsafe extern "C" fn sc_preview_job_create(
     fonts_dir: *const c_char,
     page: u32,
     scale: f64,
+    format: u32,
     job: *mut *mut Job<'static>,
     error: *mut Buffer,
 ) -> i32 {
@@ -382,7 +394,16 @@ pub unsafe extern "C" fn sc_preview_job_create(
 
     let result = guarded(error, || {
         let args = Arguments::read(input, input_len, from, fonts_dir)?;
-        let preview = Preview { page: page as usize, scale };
+        let format = match format {
+            PREVIEW_PNG => PreviewFormat::Png,
+            PREVIEW_RGBA => PreviewFormat::Rgba,
+            other => return Err(Error::new(format!("preview format {other} is not known"))),
+        };
+        let preview = Preview {
+            page: page as usize,
+            scale,
+            format,
+        };
         Job::preview(args.input.to_vec(), &args.from, &preview, &args.options())
     });
     match result {

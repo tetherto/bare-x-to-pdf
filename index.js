@@ -57,6 +57,8 @@ const FLAT_XML_KIND = /opendocument\.(spreadsheet|presentation)/
 const MAX_ZIP_NAMES = 65536
 const FLAT_XML_HEAD = 65536
 const MAX_PAGE = 0xffffffff
+const PREVIEW_FORMATS = ['png', 'rgba']
+const PIXEL_SIZE_BYTES = 8
 
 function codes(text) {
   return Array.from(text, (char) => char.charCodeAt(0))
@@ -283,13 +285,28 @@ function preparePreview(input, opts) {
   if (typeof scale !== 'number' || !Number.isFinite(scale) || scale <= 0) {
     throw new TypeError('preview: opts.scale must be a positive number')
   }
+  const format = missing(opts.format) ? 'png' : opts.format
+  if (!PREVIEW_FORMATS.includes(format)) {
+    throw new TypeError("preview: opts.format must be 'png' or 'rgba'")
+  }
   const { from, fontsDir, signal } = source('preview', bytes, opts)
 
   if (!Object.hasOwn(CONVERSIONS, from)) {
     throw new Error(`preview: ${from} is not supported`)
   }
 
-  return { args: [bytes, from, fontsDir, page, scale], signal }
+  const args = [bytes, from, fontsDir, page, scale, PREVIEW_FORMATS.indexOf(format)]
+  return { args, signal, raw: format === 'rgba' }
+}
+
+function image(output, raw) {
+  if (!raw) return output
+  const end = output.length - PIXEL_SIZE_BYTES
+  return {
+    width: output.readUInt32LE(end),
+    height: output.readUInt32LE(end + 4),
+    data: output.subarray(0, end)
+  }
 }
 
 function source(name, bytes, opts) {
@@ -382,15 +399,15 @@ function convertSync(input, opts = {}) {
 }
 
 async function preview(input, opts = {}) {
-  const { args, signal } = preparePreview(input, opts)
+  const { args, signal, raw } = preparePreview(input, opts)
   throwIfAborted(signal)
-  return await run(binding.createPreviewJob(...args), signal)
+  return image(await run(binding.createPreviewJob(...args), signal), raw)
 }
 
 function previewSync(input, opts = {}) {
-  const { args, signal } = preparePreview(input, opts)
+  const { args, signal, raw } = preparePreview(input, opts)
   throwIfAborted(signal)
-  return runSync(binding.createPreviewJob(...args), signal)
+  return image(runSync(binding.createPreviewJob(...args), signal), raw)
 }
 
 function supports(from, to) {

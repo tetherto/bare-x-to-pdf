@@ -69,6 +69,36 @@ test('scale sets the pixels per point', async (t) => {
   t.is(quarter.height, 101)
 })
 
+test('format rgba gives raw pixels with their size', async (t) => {
+  const pptx = corpus('sdk-sample.pptx')
+  const pixels = await converter.preview(pptx, { format: 'rgba', scale: 0.5 })
+  t.alike(Object.keys(pixels), ['width', 'height', 'data'])
+  t.is(pixels.width, 360)
+  t.is(pixels.height, 203)
+  t.ok(Buffer.isBuffer(pixels.data))
+  t.is(pixels.data.length, 360 * 203 * 4)
+
+  let opaque = true
+  for (let i = 3; i < pixels.data.length; i += 4) opaque = opaque && pixels.data[i] === 255
+  t.ok(opaque, 'every pixel is opaque')
+  t.ok(new Set(pixels.data).size > 2, 'the slide is drawn')
+
+  const sync = converter.previewSync(pptx, { format: 'rgba', scale: 0.5 })
+  t.is(sync.width, 360)
+  t.ok(sync.data.equals(pixels.data))
+
+  const png = await converter.preview(pptx, { scale: 0.5 })
+  t.ok(png.equals(await converter.preview(pptx, { format: 'png', scale: 0.5 })))
+  t.ok(png.equals(await converter.preview(pptx, { format: null, scale: 0.5 })))
+
+  const tiled = await converter.preview(corpus('lo-framebackgrounds.odt'), {
+    format: 'rgba',
+    scale: 0.1
+  })
+  t.is(tiled.data.length, tiled.width * tiled.height * 4)
+  t.is(tiled.width, 60)
+})
+
 test('a small scale still draws a page with pattern fills', async (t) => {
   const odt = corpus('lo-framebackgrounds.odt')
   for (const [scale, width, height] of [
@@ -140,6 +170,10 @@ test('preview rejects invalid options and input', async (t) => {
   for (const scale of [0, -1, NaN, Infinity, '2']) {
     await t.exception.all(converter.preview(docx, { scale }), /opts.scale/)
     t.exception.all(() => converter.previewSync(docx, { scale }), /opts.scale/)
+  }
+  for (const format of ['jpeg', 'RGBA', 1, true]) {
+    await t.exception.all(converter.preview(docx, { format }), /opts.format/)
+    t.exception.all(() => converter.previewSync(docx, { format }), /opts.format/)
   }
   await t.exception.all(converter.preview(docx, { from: 1 }), /opts.from/)
   await t.exception.all(converter.preview(docx, { fontsDir: 1 }), /opts.fontsDir/)

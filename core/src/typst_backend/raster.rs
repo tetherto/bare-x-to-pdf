@@ -1,5 +1,6 @@
 use crate::error::Error;
 use crate::limits::MAX_PREVIEW_PIXELS;
+use crate::{Preview, PreviewFormat};
 use image::imageops::FilterType;
 use image::RgbaImage;
 use std::io::Write;
@@ -11,7 +12,8 @@ use typst_render::RenderOptions;
 
 const SMALLEST_TILE_PIXELS: f64 = 0.75;
 
-pub fn png(page: &Page, scale: f64) -> Result<Vec<u8>, Error> {
+pub fn draw(page: &Page, preview: &Preview) -> Result<Vec<u8>, Error> {
+    let scale = preview.scale;
     let megapixels = |pixels: f64| (pixels / 1_000_000.0).ceil();
     let limit = MAX_PREVIEW_PIXELS as f64;
 
@@ -42,12 +44,28 @@ pub fn png(page: &Page, scale: f64) -> Result<Vec<u8>, Error> {
         render_bleed: false,
     };
     let pixmap = typst_render::render(page, &options);
+    let mut drawing = RgbaImage::from_raw(pixmap.width(), pixmap.height(), pixmap.take()).ok_or_else(|| Error::new("the page could not be drawn"))?;
     if drawn > scale {
-        let drawing = RgbaImage::from_raw(pixmap.width(), pixmap.height(), pixmap.take()).ok_or_else(|| Error::new("the page could not be drawn"))?;
-        let shrunk = image::imageops::resize(&drawing, width as u32, height as u32, FilterType::Triangle);
-        return encode(shrunk.as_raw(), shrunk.width(), shrunk.height());
+        drawing = image::imageops::resize(&drawing, width as u32, height as u32, FilterType::Triangle);
     }
-    encode(pixmap.data(), pixmap.width(), pixmap.height())
+    let (width, height) = drawing.dimensions();
+    match preview.format {
+        PreviewFormat::Png => encode(drawing.as_raw(), width, height),
+        PreviewFormat::Rgba => Ok(rgba(drawing.into_raw(), width, height)),
+    }
+}
+
+fn rgba(mut premultiplied: Vec<u8>, width: u32, height: u32) -> Vec<u8> {
+    for pixel in premultiplied.chunks_exact_mut(4) {
+        let paper = u8::MAX - pixel[3];
+        for channel in &mut pixel[..3] {
+            *channel = channel.saturating_add(paper);
+        }
+        pixel[3] = u8::MAX;
+    }
+    premultiplied.extend_from_slice(&width.to_le_bytes());
+    premultiplied.extend_from_slice(&height.to_le_bytes());
+    premultiplied
 }
 
 struct Survey {
@@ -170,6 +188,14 @@ mod tests {
         let info = reader.next_frame(&mut pixels).unwrap();
         pixels.truncate(info.buffer_size());
         (info, pixels)
+    }
+
+    #[test]
+    fn raw_pixels_are_opaque_on_white_paper_and_end_with_their_size() {
+        let premultiplied = vec![10, 20, 30, 255, 0, 0, 0, 0, 100, 0, 0, 100, 0, 0, 0, 255];
+        let pixels = rgba(premultiplied, 2, 2);
+        assert_eq!(pixels[..16], [10, 20, 30, 255, 255, 255, 255, 255, 255, 155, 155, 255, 0, 0, 0, 255]);
+        assert_eq!(pixels[16..], [2, 0, 0, 0, 2, 0, 0, 0]);
     }
 
     #[test]
